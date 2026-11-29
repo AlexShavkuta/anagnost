@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshot-dark.png" />
-    <img src=".github/assets/screenshot-light.png" alt="Anagnost: a PDF open in the middle, its map of sections on the left, and the tutor answering a question with page references on the right" />
-  </picture>
+  <img src=".github/assets/banner.jpg" alt="Anagnost: the PDF reader your coding agent can see" />
 </p>
 
 <h1 align="center">Anagnost</h1>
