@@ -206,10 +206,10 @@ export const api = {
 export function providerProblem(s: Settings | null): { title: string; text: string; focus: string } | null {
   if (!s) return null;
   if (s.provider === "anthropic" && !s.has_api_key) {
-    return { title: "Connect Claude", text: "The tutor uses your Anthropic API key, kept on this Mac. Or switch to your Cursor key.", focus: "api-key" };
+    return { title: "Connect Claude", text: "The agent uses your Anthropic API key, kept on this Mac. Or switch to your Cursor key.", focus: "api-key" };
   }
   if (s.provider === "cursor" && !s.cursor_agent) {
-    return { title: "Install Cursor's CLI", text: "The tutor runs through cursor-agent, which wasn't found on this Mac.", focus: "cursor-path" };
+    return { title: "Install Cursor's CLI", text: "The agent runs through cursor-agent, which wasn't found on this Mac.", focus: "cursor-path" };
   }
   if (s.provider === "cursor" && !s.has_cursor_key) {
     return { title: "Connect Cursor", text: "Add your Cursor API key (Cursor dashboard → Integrations). It's kept on this Mac.", focus: "cursor-key" };

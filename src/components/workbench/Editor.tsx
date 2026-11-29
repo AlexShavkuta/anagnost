@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, ChevronUp, FileText, FolderOpen, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, FileText, FolderOpen, Plus, X, ZoomIn, ZoomOut } from "lucide-react";
 import { HighlightEditor, SelectionToolbar } from "./Annotations";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -8,6 +8,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { Toolbar, ToolbarButton, ToolbarGroup, ToolbarInput, ToolbarSeparator } from "@/components/ui/toolbar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { ancestors, currentSection, useApp } from "@/lib/store";
+import { cn } from "@/lib/utils";
 import { PageRenderer } from "@/lib/viewer";
 import { useZoom } from "@/lib/zoom";
 import { tildePath } from "../views/LibraryView";
@@ -56,8 +57,69 @@ function PageField() {
   );
 }
 
+/** The editor's tabs, like VS Code's: click to switch, middle-click or × to close, + for a new tab. */
+function TabStrip() {
+  const tabs = useApp((s) => s.tabs);
+  const active = useApp((s) => s.activeTab);
+  const { activateTab, closeTab, newTab } = useApp.getState();
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    strip.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active, tabs.length]);
+  return (
+    <div className="-mb-px flex min-w-0 flex-1 items-stretch">
+    <div ref={strip} role="tablist" aria-label="Open documents" className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]">
+      {tabs.map((t) => {
+        const on = t.id === active;
+        return (
+          <div
+            key={t.id}
+            role="tab"
+            aria-selected={on}
+            data-active={on ? "" : undefined}
+            tabIndex={on ? 0 : -1}
+            title={t.path ?? "New tab"}
+            onMouseDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                closeTab(t.id);
+              }
+            }}
+            onClick={() => activateTab(t.id)}
+            className={cn(
+              "group flex max-w-56 min-w-24 shrink basis-56 cursor-default items-center gap-1.5 border-r pr-1.5 pl-3 select-none",
+              on ? "bg-background text-foreground shadow-[inset_0_1px_var(--primary)]" : "bg-chrome text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <FileText className={cn("size-4 shrink-0", on ? "text-primary" : "text-muted-foreground")} />
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            <button
+              aria-label={`Close ${t.title}`}
+              title="Close tab (⌘W)"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeTab(t.id);
+              }}
+              className={cn(
+                "grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground",
+                on ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+              )}
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+      <button aria-label="New tab" title="New tab (⌘T)" onClick={newTab} className="grid w-8 shrink-0 place-items-center text-muted-foreground hover:bg-accent hover:text-foreground">
+        <Plus className="size-4" />
+      </button>
+    </div>
+  );
+}
+
 function EditorHeader() {
-  const doc = useApp((s) => s.doc)!;
+  const doc = useApp((s) => s.doc);
   const page = useApp((s) => s.currentPage);
   const total = useApp((s) => s.pdf?.numPages ?? 0);
   const { goToPage } = useApp.getState();
@@ -65,11 +127,8 @@ function EditorHeader() {
   const { zoomBy, fitWidth } = useZoom.getState();
   return (
     <div className="@container flex h-[35px] shrink-0 items-stretch justify-between border-b bg-chrome">
-      <div title={doc.path} className="-mb-px flex max-w-[60%] min-w-24 items-center gap-1.5 border-r bg-background pr-3.5 pl-3 shadow-[inset_0_1px_var(--primary)]">
-        <FileText className="size-4 shrink-0 text-primary" />
-        <span className="truncate">{doc.title}</span>
-      </div>
-      <Toolbar aria-label="Page and zoom" className="shrink-0 items-center gap-2 rounded-none border-0 bg-transparent px-2 py-0">
+      <TabStrip />
+      {doc && <Toolbar aria-label="Page and zoom" className="shrink-0 items-center gap-2 rounded-none border-0 bg-transparent px-2 py-0">
         <ToolbarGroup className="gap-1.5">
           <Group aria-label="Page">
             <ToolButton label="Previous page" onClick={() => goToPage(page - 1)}>
@@ -110,7 +169,7 @@ function EditorHeader() {
             <ZoomIn />
           </ToolButton>
         </Group>
-      </Toolbar>
+      </Toolbar>}
     </div>
   );
 }
@@ -126,7 +185,7 @@ function Breadcrumbs() {
   const tag = ts.recognized.includes(page)
     ? { text: "Recognized text", title: "This page's text came from Qianfan-OCR" }
     : ts.missing.includes(page)
-      ? { text: "No text layer", title: "The tutor can't read this page until its text is recognized" }
+      ? { text: "No text layer", title: "The agent can't read this page until its text is recognized" }
       : null;
   return (
     <nav aria-label="Location" className="flex h-[22px] shrink-0 items-center gap-0.5 overflow-hidden border-b bg-background px-3 text-xs whitespace-nowrap text-muted-foreground">
@@ -168,6 +227,7 @@ function Viewer() {
 
   useEffect(() => {
     setBaseWidth(null);
+    if (!pdf) renderer.current?.clear();
     pdf?.getPage(1).then((p) => setBaseWidth(p.getViewport({ scale: 1 }).width));
   }, [pdf]);
 
@@ -272,7 +332,7 @@ function Welcome() {
     <div className="absolute inset-0 flex justify-center overflow-auto bg-background">
       <div className="w-[min(460px,100%-48px)] pt-[14vh] pb-12">
         <h1 className="text-[26px] font-semibold tracking-tight">Anagnost</h1>
-        <p className="mt-1 mb-7 text-sm text-muted-foreground">Read a PDF with a tutor that knows what's on the page.</p>
+        <p className="mt-1 mb-7 text-sm text-muted-foreground">Read a PDF with an agent that knows what's on the page.</p>
         <h3 className="mt-6 mb-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted-foreground uppercase">Start</h3>
         <div className={row}>
           <button className={link} onClick={choosePdf}>
@@ -303,9 +363,9 @@ function Welcome() {
           <dd><Kbd>⌘K</Kbd></dd>
           <dt>Search the document</dt>
           <dd><Kbd>⌘F</Kbd></dd>
-          <dt>Ask the tutor</dt>
+          <dt>Ask the agent</dt>
           <dd><Kbd>⌘L</Kbd></dd>
-          <dt>Toggle side bar / tutor</dt>
+          <dt>Toggle side bar / agent</dt>
           <dd><KbdGroup><Kbd>⌘B</Kbd><Kbd>⌥⌘B</Kbd></KbdGroup></dd>
         </dl>
       </div>
@@ -317,7 +377,7 @@ export function Editor() {
   const doc = useApp((s) => s.doc);
   return (
     <main className="relative flex h-full min-w-0 flex-col bg-background">
-      {doc && <EditorHeader />}
+      <EditorHeader />
       {doc && <Breadcrumbs />}
       <Viewer />
       {!doc && <Welcome />}

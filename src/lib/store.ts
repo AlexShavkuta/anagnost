@@ -5,7 +5,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toastManager } from "@/components/ui/toast";
 import { api, providerProblem, type ChatMsg, type Doc, type Highlight, type HighlightColor, type Note, type OcrStatus, type Section, type Settings, type TextStatus, type UpdateCheck, type UpdateStatus, type Usage, dollars, modelName, tokens, usageTotal } from "./api";
-import { extractOutline, extractText, loadPdf, pageImage, pdfTitle, type PDFDocumentProxy } from "./pdf";
+import { extractOutline, extractText, loadPdf, pageImage, pdfTitle, releasePdf, type PDFDocumentProxy } from "./pdf";
 import { load, save } from "./persist";
 import { perf } from "./perf";
 
@@ -16,7 +16,25 @@ interface Task {
   done?: boolean;
 }
 
+/** A tab in the editor. Its document state lives in the store's top-level fields while it is the
+ *  active tab, and in a snapshot while it isn't. */
+export interface Tab {
+  id: number;
+  /** The PDF it shows, or null for a new, empty tab. */
+  path: string | null;
+  title: string;
+}
+
+/** The parts of the state that belong to one tab. */
+const TAB_KEYS = [
+  "pdf", "doc", "sections", "notes", "highlights", "editingHighlight", "search", "textStatus",
+  "currentPage", "selection", "chat", "streaming", "chatError", "expanded",
+] as const;
+type TabState = Pick<State, (typeof TAB_KEYS)[number]>;
+
 interface State {
+  tabs: Tab[];
+  activeTab: number;
   pdf: PDFDocumentProxy | null;
   doc: Doc | null;
   sections: Section[];
@@ -61,8 +79,15 @@ interface State {
 interface Actions {
   init(): Promise<void>;
   choosePdf(): Promise<void>;
-  /** `quiet`: reopening at launch, so a missing file just falls back to the welcome screen. */
+  /** Open a PDF: focus the tab that already shows it, else load it into the empty active tab or
+   *  a new one. `quiet`: reopening at launch, so a missing file just falls back to the welcome screen. */
   openPath(path: string, quiet?: boolean): Promise<void>;
+  newTab(): void;
+  /** Open the active tab's PDF again in a new tab, at the same page. */
+  duplicateTab(): void;
+  closeTab(id?: number): void;
+  activateTab(id: number): void;
+  cycleTab(step: number): void;
   refreshMap(): Promise<void>;
   refreshNotes(): Promise<void>;
   refreshHighlights(): Promise<void>;
@@ -123,12 +148,99 @@ export function ancestors(sections: Section[], s: Section | null): Section[] {
   return out;
 }
 
+function emptyTab(): TabState {
+  return {
+    pdf: null, doc: null, sections: [], notes: [], highlights: [], editingHighlight: null,
+    search: { query: "", current: null, seq: ++searchSeq }, textStatus: { missing: [], recognized: [] },
+    currentPage: 1, selection: "", chat: [], streaming: null, chatError: "", expanded: new Set(),
+  };
+}
+
+/** Snapshots of the tabs that aren't active. */
+const snapshots = new Map<number, TabState>();
+let tabSeq = 1;
+let searchSeq = 0;
+let persistTimer: number | undefined;
+
+function titleFromPath(path: string) {
+  return path.split("/").pop()!.replace(/\.pdf$/i, "");
+}
+
 let flashTimer: number | undefined;
 let lastUpdateCheck = 0;
 let viewTimer: number | undefined;
 let scrollSeq = 0;
 
-export const useApp = create<State & Actions>()((set, get) => ({
+export const useApp = create<State & Actions>()((set, get) => {
+  /** Read one tab's state, active or not. */
+  const tabState = (id: number): TabState => {
+    if (id === get().activeTab) {
+      const st = get();
+      return Object.fromEntries(TAB_KEYS.map((k) => [k, st[k]])) as TabState;
+    }
+    return snapshots.get(id) ?? emptyTab();
+  };
+  /** Update one tab's state, active or not (e.g. a reply streaming into a background tab). */
+  const patchTab = (id: number, change: Partial<TabState>) => {
+    if (!get().tabs.some((t) => t.id === id)) return;
+    if (id === get().activeTab) set(change);
+    else snapshots.set(id, { ...tabState(id), ...change });
+  };
+  /** Remember the open tabs (paths and pages) for the next launch. */
+  const persistTabs = () => {
+    clearTimeout(persistTimer);
+    persistTimer = window.setTimeout(() => {
+      const { tabs, activeTab } = get();
+      const list = tabs.filter((t) => t.path).map((t) => ({ path: t.path!, page: tabState(t.id).currentPage }));
+      const active = tabs.filter((t) => t.path).findIndex((t) => t.id === activeTab);
+      save("tabs", { list, active });
+    }, 300);
+  };
+  /** Load `path` into tab `id` (the active tab when it starts). */
+  const loadInto = async (id: number, path: string, quiet: boolean, page?: number) => {
+    try {
+      if (id === get().activeTab) set({ task: { text: "Opening…" } });
+      const opened = await api.openDocument(path);
+      // Another tab already showing this PDF lends its parsed copy.
+      const shared = get().tabs.map((t) => (t.id !== id && t.path === path ? tabState(t.id).pdf : null)).find(Boolean) ?? null;
+      const pdf = shared ?? (await loadPdf(await api.readFile(path)));
+      let doc = opened.document;
+      if (!doc) {
+        const title = await pdfTitle(pdf, path);
+        const pages = await extractText(pdf, (i) => id === get().activeTab && set({ task: { text: `Reading text ${i}/${pdf.numPages}` } }));
+        if (id === get().activeTab) set({ task: { text: "Reading bookmarks…" } });
+        const outline = await extractOutline(pdf);
+        doc = await api.ingestDocument({ id: opened.id, path, title, pages, outline });
+      }
+      if (!get().tabs.some((t) => t.id === id)) return; // closed while loading
+      const start = Math.min(Math.max(1, page ?? (doc.last_page || 1)), pdf.numPages);
+      set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, path, title: doc!.title } : t)) }));
+      patchTab(id, { ...emptyTab(), pdf, doc, currentPage: start, chat: tabState(id).chat });
+      if (id === get().activeTab) {
+        get().goToPage(start, false);
+        await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus()]);
+        set({ task: null });
+        reportView();
+      }
+      get().refreshRecent();
+      persistTabs();
+    } catch (e) {
+      if (id === get().activeTab) set({ task: null });
+      if (quiet) {
+        // Reopening at launch: the file was moved or deleted. The tab becomes a new, empty one.
+        set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, path: null, title: "New tab" } : t)) }));
+        persistTabs();
+        return;
+      }
+      await message(`Could not open the PDF.\n\n${e}`, { title: "Anagnost", kind: "error" });
+      // A tab opened only for this PDF goes away again.
+      if (!tabState(id).doc) get().closeTab(id);
+    }
+  };
+
+  return {
+  tabs: [{ id: 1, path: null, title: "New tab" }],
+  activeTab: 1,
   pdf: null,
   doc: null,
   sections: [],
@@ -163,9 +275,18 @@ export const useApp = create<State & Actions>()((set, get) => ({
   async init() {
     perf.start();
     await Promise.all([get().loadSettings(), get().refreshRecent()]);
-    // Reopen what was open when the app last quit, at the page you were on.
+    // Reopen the tabs that were open when the app last quit, each at its page. Only the active one
+    // loads now; the others load when you switch to them.
+    const saved = load<{ list: { path: string; page: number }[]; active: number } | null>("tabs", null);
     const last = load<string | null>("lastPath", null);
-    if (last && !get().doc) await get().openPath(last, true);
+    const list = saved?.list ?? (last ? [{ path: last, page: 0 }] : []);
+    if (!list.length || get().doc) return;
+    const tabs: Tab[] = list.map((t) => ({ id: tabSeq++, path: t.path, title: titleFromPath(t.path) }));
+    list.forEach((t, i) => snapshots.set(tabs[i].id, { ...emptyTab(), currentPage: t.page || 1 }));
+    const active = tabs[Math.min(Math.max(0, saved?.active ?? 0), tabs.length - 1)];
+    snapshots.delete(active.id);
+    set({ tabs, activeTab: active.id, ...emptyTab() });
+    await loadInto(active.id, active.path!, true, list[tabs.indexOf(active)].page || undefined);
   },
 
   async choosePdf() {
@@ -174,48 +295,90 @@ export const useApp = create<State & Actions>()((set, get) => ({
   },
 
   async openPath(path, quiet = false) {
-    const run = get().ocrRun;
-    if (run) run.cancelled = true;
-    try {
-      set({ task: { text: "Opening…" } });
-      const opened = await api.openDocument(path);
-      const pdf = await loadPdf(await api.readFile(path));
-      let doc = opened.document;
-      if (!doc) {
-        const title = await pdfTitle(pdf, path);
-        const pages = await extractText(pdf, (i) => set({ task: { text: `Reading text ${i}/${pdf.numPages}` } }));
-        set({ task: { text: "Reading bookmarks…" } });
-        const outline = await extractOutline(pdf);
-        doc = await api.ingestDocument({ id: opened.id, path, title, pages, outline });
-      }
-      set({
-        pdf,
-        doc,
-        sections: [],
-        notes: [],
-        highlights: [],
-        editingHighlight: null,
-        search: { query: "", current: null, seq: 0 },
-        chat: [],
-        chatError: "",
-        streaming: null,
-        selection: "",
-        expanded: new Set(),
-        currentPage: doc.last_page || 1,
-      });
-      get().goToPage(doc.last_page || 1, false);
-      save("lastPath", path);
-      await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus(), get().refreshRecent()]);
-      set({ task: null });
-    } catch (e) {
-      set({ task: null });
-      if (quiet) {
-        // Reopening at launch: the file was moved or deleted. Start on the welcome screen.
-        save("lastPath", null);
-        return;
-      }
-      await message(`Could not open the PDF.\n\n${e}`, { title: "Anagnost", kind: "error" });
+    const { tabs, doc } = get();
+    const open = tabs.find((t) => t.path === path);
+    if (open) return get().activateTab(open.id);
+    if (doc) get().newTab();
+    const id = get().activeTab;
+    set((st) => ({ tabs: st.tabs.map((t) => (t.id === id ? { ...t, path, title: titleFromPath(path) } : t)) }));
+    await loadInto(id, path, quiet);
+  },
+
+  newTab() {
+    const id = ++tabSeq;
+    snapshots.set(id, emptyTab());
+    set((st) => ({ tabs: [...st.tabs, { id, path: null, title: "New tab" }] }));
+    get().activateTab(id);
+  },
+
+  duplicateTab() {
+    const { doc, pdf, currentPage, activeTab } = get();
+    if (!doc || !pdf) return;
+    const tab = get().tabs.find((t) => t.id === activeTab)!;
+    const id = ++tabSeq;
+    const st = tabState(activeTab);
+    // Same PDF and map, its own reading position and tutor conversation.
+    snapshots.set(id, { ...emptyTab(), pdf, doc, sections: st.sections, notes: st.notes, highlights: st.highlights, textStatus: st.textStatus, currentPage });
+    set((s2) => {
+      const i = s2.tabs.findIndex((t) => t.id === activeTab);
+      const tabs = [...s2.tabs];
+      tabs.splice(i + 1, 0, { id, path: tab.path, title: tab.title });
+      return { tabs };
+    });
+    get().activateTab(id);
+  },
+
+  closeTab(id = get().activeTab) {
+    const { tabs, activeTab } = get();
+    const i = tabs.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    const closing = tabState(id);
+    const rest = tabs.filter((t) => t.id !== id);
+    if (!rest.length) {
+      // The last tab: leave one new, empty tab.
+      const fresh = ++tabSeq;
+      set({ tabs: [{ id: fresh, path: null, title: "New tab" }], activeTab: fresh, ...emptyTab() });
+    } else if (id === activeTab) {
+      const next = rest[Math.min(i, rest.length - 1)];
+      get().activateTab(next.id);
+      set({ tabs: rest });
+    } else {
+      set({ tabs: rest });
     }
+    snapshots.delete(id);
+    // Free the parsed PDF unless another tab still shows it.
+    if (closing.pdf && !get().tabs.some((t) => tabState(t.id).pdf === closing.pdf)) releasePdf(closing.pdf);
+    reportView();
+    persistTabs();
+  },
+
+  activateTab(id) {
+    const { activeTab, tabs } = get();
+    if (id === activeTab || !tabs.some((t) => t.id === id)) return;
+    snapshots.set(activeTab, tabState(activeTab));
+    const next = snapshots.get(id) ?? emptyTab();
+    snapshots.delete(id);
+    set({ ...next, activeTab: id, search: { ...next.search, seq: ++searchSeq }, scrollTo: null, task: get().task && get().mapRun ? get().task : null });
+    const tab = tabs.find((t) => t.id === id)!;
+    if (tab.path && !next.doc) {
+      // Restored at launch and not loaded yet.
+      void loadInto(id, tab.path, true, next.currentPage);
+      return;
+    }
+    if (next.doc) {
+      get().goToPage(next.currentPage, false);
+      // The map, notes and highlights may have changed from another tab or the agent.
+      void Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus()]);
+    }
+    reportView();
+    persistTabs();
+  },
+
+  cycleTab(step) {
+    const { tabs, activeTab } = get();
+    if (tabs.length < 2) return;
+    const i = tabs.findIndex((t) => t.id === activeTab);
+    get().activateTab(tabs[(i + step + tabs.length) % tabs.length].id);
   },
 
   async refreshMap() {
@@ -256,7 +419,7 @@ export const useApp = create<State & Actions>()((set, get) => ({
     set({ editingHighlight: id });
   },
   setSearch(query, current = null) {
-    set((s) => ({ search: { query, current, seq: s.search.seq + 1 } }));
+    set({ search: { query, current, seq: ++searchSeq } });
   },
   async refreshNotes() {
     const doc = get().doc;
@@ -301,6 +464,7 @@ export const useApp = create<State & Actions>()((set, get) => ({
     }
     set({ currentPage: n, expanded: next });
     reportView();
+    persistTabs();
   },
 
   setSelection(text) {
@@ -431,25 +595,22 @@ export const useApp = create<State & Actions>()((set, get) => ({
     set({ ocrRun: run });
     let failure = "";
     for (const p of pages) {
-      if (run.cancelled || get().doc?.id !== doc.id) break;
+      if (run.cancelled) break;
       try {
         await api.ocrPage(doc.id, p, await pageImage(pdf, p));
         run.done++;
         const ts = get().textStatus;
-        set({
-          ocrRun: { ...run },
-          textStatus: { missing: ts.missing.filter((x) => x !== p), recognized: [...ts.recognized, p] },
-        });
+        set({ ocrRun: { ...run } });
+        // Only the active tab's document shows live progress; others refresh when shown.
+        if (get().doc?.id === doc.id) set({ textStatus: { missing: ts.missing.filter((x) => x !== p), recognized: [...ts.recognized, p] } });
       } catch (e) {
         failure = String(e);
         break;
       }
     }
     set({ ocrRun: null });
-    if (get().doc?.id === doc.id) {
-      await api.ocrFinish(doc.id);
-      await Promise.all([get().refreshTextStatus(), get().refreshMap()]);
-    }
+    await api.ocrFinish(doc.id);
+    if (get().doc?.id === doc.id) await Promise.all([get().refreshTextStatus(), get().refreshMap()]);
     if (failure) await message(failure, { title: "Text recognition stopped", kind: "error" });
     else if (!run.cancelled) get().flash(`Recognized text on ${run.done} ${run.done === 1 ? "page" : "pages"}`);
   },
@@ -495,10 +656,11 @@ export const useApp = create<State & Actions>()((set, get) => ({
   },
 
   async sendChat(text, sectionId) {
-    const { doc, streaming, settings, currentPage, sections } = get();
+    const { doc, streaming, settings, currentPage, sections, activeTab: tab } = get();
     if (!doc || streaming !== null || !text.trim()) return;
     const problem = providerProblem(settings);
     if (problem) return get().openSettings(problem.focus);
+    // The conversation belongs to this tab, even if you switch away while it answers.
     const chat = [...get().chat, { role: "user" as const, content: text.trim() }];
     set({ chat, chatError: "", streaming: "", rightOpen: true });
     const onDelta = new Channel<string>();
@@ -507,7 +669,7 @@ export const useApp = create<State & Actions>()((set, get) => ({
     onDelta.onmessage = (t) => {
       reply += t;
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => set({ streaming: reply }));
+      frame = requestAnimationFrame(() => patchTab(tab, { streaming: reply }));
     };
     try {
       const full = await api.ask({
@@ -518,11 +680,11 @@ export const useApp = create<State & Actions>()((set, get) => ({
         onDelta,
       });
       cancelAnimationFrame(frame);
-      set({ chat: [...chat, { role: "assistant", content: full || reply }], streaming: null });
+      patchTab(tab, { chat: [...chat, { role: "assistant", content: full || reply }], streaming: null });
     } catch (e) {
       cancelAnimationFrame(frame);
       // Drop the unanswered question so the next request's history stays valid.
-      set({ chat: chat.slice(0, -1), streaming: null, chatError: String(e) });
+      patchTab(tab, { chat: chat.slice(0, -1), streaming: null, chatError: String(e) });
       throw e;
     }
   },
@@ -553,7 +715,8 @@ export const useApp = create<State & Actions>()((set, get) => ({
       if (get().task?.done) set({ task: null });
     }, 4000);
   },
-}));
+};
+});
 
 /** Tell the backend what the user is looking at, so Claude Code's tools can see it. */
 function reportView() {

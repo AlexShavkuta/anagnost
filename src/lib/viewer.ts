@@ -97,7 +97,20 @@ export class PageRenderer {
     }
   }
 
-  pageElement(n: number): HTMLElement | null {
+  /** No document (an empty tab): stop all drawing and clear the pages. */
+  clear() {
+    this.pdf = null;
+    this.busy?.cancel();
+    this.busy = null;
+    this.nearObs.disconnect();
+    this.farObs.disconnect();
+    this.states.clear();
+    this.near.clear();
+    this.divs = [];
+    this.container.replaceChildren();
+  }
+
+    pageElement(n: number): HTMLElement | null {
     return this.divs[n - 1] ?? null;
   }
 

@@ -4,6 +4,7 @@ mod db;
 mod llm;
 mod mapping;
 mod mcp;
+mod menu;
 mod secrets;
 mod ocr;
 mod state;
@@ -241,19 +242,19 @@ async fn ask(
     messages: Vec<ChatMessage>,
     on_delta: Channel<String>,
 ) -> CmdResult<String> {
-    let claude = state.llm().map_err(err)?;
-    let context = state
-        .with_db(|c| {
+    let llm = state.llm().map_err(err)?;
+    // The section the reader is in (at most `pages` pages around them), as context.
+    let context = |pages: i64| {
+        state.with_db(|c| {
             let doc = db::get_document(c, &doc_id)?.ok_or_else(|| anyhow::anyhow!("unknown document"))?;
             let sec = match section_id {
                 Some(id) => db::section(c, &doc_id, id)?,
                 None => None,
             };
             let (label, start, end) = match &sec {
-                // Cap very long sections at 40 pages around the reader's position.
-                Some(s) if s.end_page - s.start_page > 40 => {
-                    let st = (page - 20).max(s.start_page);
-                    (format!("section \"{}\" (excerpt)", s.title), st, (st + 40).min(s.end_page))
+                Some(s) if s.end_page - s.start_page > pages => {
+                    let st = (page - pages / 2).max(s.start_page);
+                    (format!("section \"{}\" (excerpt)", s.title), st, (st + pages).min(s.end_page))
                 }
                 Some(s) => (format!("section \"{}\"", s.title), s.start_page, s.end_page),
                 None => ("the pages around the reader".into(), (page - 2).max(1), page + 2),
@@ -265,26 +266,45 @@ async fn ask(
                 doc.title
             ))
         })
-        .map_err(err)?;
-
+    };
     let system = format!(
         "{}\n\nThe reader is currently on page {page}. Answer from the provided text and cite pages like (p. 12). \
          Keep answers focused; use short paragraphs and Markdown where it helps.",
         mapping::SYSTEM
     );
-    let req = Request {
-        system: vec![system, context],
+    let request = |context: String| Request {
+        system: vec![system.clone(), context],
         messages: messages.iter().map(|m| json!({"role": m.role, "content": m.content})).collect(),
         max_tokens: 64000,
         effort: "medium",
         schema: None,
     };
-    claude
-        .stream(&req, |t| {
-            let _ = on_delta.send(t.to_string());
-        })
-        .await
-        .map_err(err)
+    let streamed = std::sync::atomic::AtomicBool::new(false);
+    let send = |t: &str| {
+        streamed.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = on_delta.send(t.to_string());
+    };
+
+    let first = llm.stream(&request(context(40).map_err(err)?), send).await;
+    // Cursor sometimes refuses a request outright ([invalid_argument]): often it's too long for the
+    // model, sometimes the model itself. If nothing was answered yet, try a short excerpt, then
+    // Cursor's default model.
+    let llm::Llm::Cursor(cursor) = &llm else { return first.map_err(err) };
+    let rejected = |r: &anyhow::Result<String>| r.as_ref().err().is_some_and(|e| cursor::is_rejected(&format!("{e:#}")));
+    if !rejected(&first) || streamed.load(std::sync::atomic::Ordering::Relaxed) {
+        return first.map_err(err);
+    }
+    let short = request(context(6).map_err(err)?);
+    let second = llm.stream(&short, send).await;
+    if !rejected(&second) || streamed.load(std::sync::atomic::Ordering::Relaxed) {
+        return second.map_err(err);
+    }
+    let Some(default) = cursor.without_model() else { return second.map_err(err) };
+    let picked = cursor.model_name().unwrap_or_default().to_string();
+    let note = format!("_\"{picked}\" couldn't answer this, so Cursor's default model did._\n\n");
+    send(&note);
+    let third = llm::Llm::Cursor(default).stream(&short, send).await.map_err(err)?;
+    Ok(format!("{note}{third}"))
 }
 
 // ---------- notes ----------
@@ -427,6 +447,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .menu(menu::build)
+        .on_menu_event(|app, event| menu::forward(app, event.id().as_ref()))
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

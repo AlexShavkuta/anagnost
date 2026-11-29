@@ -34,6 +34,24 @@ function useBackendEvents() {
       listen<number>("goto-page", (e) => app.goToPage(e.payload)),
       listen<OcrStatus>("ocr-status", (e) => app.setOcrServer(e.payload)),
       listen<UpdateStatus>("update-status", (e) => app.setUpdateStatus(e.payload)),
+      // The native menu bar (File > New Tab, Close Tab, …).
+      listen<string>("menu", (e) => {
+        const a = useApp.getState();
+        const run: Record<string, () => void> = {
+          new_tab: a.newTab,
+          open: a.choosePdf,
+          duplicate_tab: a.duplicateTab,
+          close_tab: () => a.closeTab(),
+          next_tab: () => a.cycleTab(1),
+          prev_tab: () => a.cycleTab(-1),
+          settings: () => a.openSettings(),
+          check_updates: () => {
+            a.openSettings("updates");
+            a.checkForUpdates();
+          },
+        };
+        run[e.payload]?.();
+      }),
     ];
     // The backend may have started loading the OCR model before these listeners existed.
     api.ocrInfo().then((i) => app.setOcrServer(i.status)).catch(() => {});
@@ -52,11 +70,29 @@ function useKeyboard() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const app = useApp.getState();
+      // ⌃Tab / ⌃⇧Tab: next and previous tab.
+      if (e.ctrlKey && e.key === "Tab") {
+        e.preventDefault();
+        return app.cycleTab(e.shiftKey ? -1 : 1);
+      }
       if (!e.metaKey || app.settingsOpen) return;
+      // ⌘1…⌘9: that tab (⌘9 is the last one).
+      if (/^[1-9]$/.test(e.key) && !e.shiftKey && !e.altKey) {
+        const tabs = app.tabs;
+        const t = e.key === "9" ? tabs[tabs.length - 1] : tabs[Number(e.key) - 1];
+        if (t) {
+          e.preventDefault();
+          app.activateTab(t.id);
+        }
+        return;
+      }
       const k = e.key.toLowerCase();
       const zoom = useZoom.getState();
       const actions: Record<string, () => void> = {
         o: app.choosePdf,
+        t: app.newTab,
+        w: () => app.closeTab(),
+        d: () => e.shiftKey && app.duplicateTab(),
         k: () => app.setPaletteOpen(!app.paletteOpen),
         p: () => app.setPaletteOpen(!app.paletteOpen),
         b: () => (e.altKey ? app.setRightOpen(!app.rightOpen) : app.setLeftOpen(!app.leftOpen)),
@@ -73,7 +109,7 @@ function useKeyboard() {
       // With ⌥ held, macOS reports a different character (e.g. ⌥B is "∫"), so fall back to the key code.
       const key = e.altKey && e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : k;
       const f = actions[key];
-      if (f && !(["m", "n"].includes(key) && !e.shiftKey)) {
+      if (f && !(["m", "n", "d"].includes(key) && !e.shiftKey)) {
         e.preventDefault();
         f();
       }

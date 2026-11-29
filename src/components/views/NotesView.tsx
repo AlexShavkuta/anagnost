@@ -9,8 +9,8 @@ import { EmptyState, IconButton, ViewHeader } from "../workbench/common";
 
 const source: Record<string, { label: string; variant: "secondary" | "info" | "warning" }> = {
   user: { label: "You", variant: "secondary" },
-  "claude-app": { label: "Tutor", variant: "info" },
-  "claude-code": { label: "Agent", variant: "warning" },
+  "claude-app": { label: "Agent", variant: "info" },
+  "claude-code": { label: "Claude Code / Cursor", variant: "warning" },
 };
 
 export function NotesView() {
@@ -61,7 +61,7 @@ export function NotesView() {
           </form>
           {notes.length === 0 && highlights.length === 0 && (
             <EmptyState icon={<NotebookPen />} title="No notes yet">
-              Write one above, save a tutor answer, or select text in the PDF to highlight it and add a note.
+              Write one above, save an agent answer, or select text in the PDF to highlight it and add a note.
             </EmptyState>
           )}
           <ul className="min-h-0 flex-1 overflow-auto pb-3">

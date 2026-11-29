@@ -24,7 +24,7 @@
 ## Features
 
 - 🗺️ **Document map** — splits a PDF into sections from its bookmarks, with a summary, key concepts and review questions for each, plus an overview with a suggested reading path
-- 🧠 **Tutor that knows your page** — answers are grounded in the section you're reading and cite pages; select text to have it explained or saved as a note
+- 🧠 **An agent that knows your page** — answers are grounded in the section you're reading and cite pages; select text to have it explained or saved as a note
 - 🤝 **Shared with your agent** — while it's open, Claude Code or Cursor can read the document, see your page and selection, move the viewer, and write to the map and notes
 - 🔑 **Bring your own key** — use your Anthropic API key or your Cursor plan; see the estimated cost before building a map and stop it at any time
 - 🔍 **Scanned PDFs, offline** — pages without text are recognized on your Mac with [Qianfan-OCR](https://huggingface.co/baidu/Qianfan-OCR); nothing leaves the machine

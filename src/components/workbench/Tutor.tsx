@@ -42,7 +42,7 @@ function Message({ role, content, streaming }: { role: "user" | "assistant"; con
     <article className="group border-b px-4 pt-2.5 pb-3 last:border-b-0">
       <header className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
         {role === "assistant" ? <Sparkles className="size-3.5 text-primary" /> : <User className="size-3.5 text-muted-foreground" />}
-        {role === "assistant" ? "Tutor" : "You"}
+        {role === "assistant" ? "Agent" : "You"}
       </header>
       {role === "user" ? (
         <div className="leading-relaxed whitespace-pre-wrap">{content}</div>
@@ -77,7 +77,7 @@ function Empty() {
   }
   if (!doc) {
     return (
-      <EmptyState icon={<Sparkles />} title="Tutor">
+      <EmptyState icon={<Sparkles />} title="Agent">
         Open a PDF, then ask about whatever you're reading. Answers come from the section on screen and cite pages.
       </EmptyState>
     );
@@ -104,7 +104,7 @@ function Context() {
   const chip = "inline-flex h-[22px] max-w-full items-center gap-1 rounded-md border bg-background pr-1 pl-1.5 text-[11px] text-muted-foreground shadow-xs/5 dark:bg-input/32";
   return (
     <div className="mb-1.5 flex flex-wrap gap-1">
-      <span className={chip} title="The tutor reads this section">
+      <span className={chip} title="The agent reads this section">
         <ListTree className="size-3.5 shrink-0" />
         <span className="truncate">{s ? s.title : `Page ${page}`} · p. {page}</span>
       </span>
@@ -184,8 +184,8 @@ export function Tutor() {
   };
 
   return (
-    <aside ref={root} aria-label="Tutor" className="relative flex h-full flex-col bg-chrome">
-      <ViewHeader title="Tutor">
+    <aside ref={root} aria-label="Agent" className="relative flex h-full flex-col bg-chrome">
+      <ViewHeader title="Agent">
         <IconButton label="New conversation" onClick={clearChat} disabled={busy || (!chat.length && !error)}>
           <Plus />
         </IconButton>
@@ -215,7 +215,7 @@ export function Tutor() {
           submitDisabled={busy}
           className="text-[13px] [--composer-max-rows:8] [--composer-radius:var(--radius-lg)] md:[--composer-max-rows:8] [&_[data-slot=composer-scroll-area]]:text-[13px] [&_[data-slot=composer-scroll-area]]:md:text-[13px]"
         >
-          <ComposerInput aria-label="Message the tutor" placeholder={doc ? "Ask about what you're reading, or / for actions" : "Open a PDF to ask about it"} />
+          <ComposerInput aria-label="Message the agent" placeholder={doc ? "Ask about what you're reading, or / for actions" : "Open a PDF to ask about it"} />
           <ComposerPopup>
             <ComposerList>
               {(item: ComposerItemValue) => (
