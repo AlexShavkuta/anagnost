@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { --w: 1280px; --h: 640px; --ink: #0d0f12; --line: rgba(255, 255, 255, 0.32); --paper: #f3ece2; --clay: #c2602f; }
+  html, body { margin: 0; background: var(--ink); }
+  .poster { position: relative; width: var(--w); height: var(--h); overflow: hidden; background: var(--ink); }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .grid { position: absolute; inset: 0; }
+  .grid i { position: absolute; display: block; }
+  .v { top: 0; bottom: 0; width: 0; border-left: 1.5px dashed var(--line); }
+  .h { left: 0; right: 0; height: 0; border-top: 1.5px dashed var(--line); }
+  .mark { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 22px; }
+  .mark svg { width: 76px; height: 76px; }
+  .word { font: 500 78px/1 -apple-system, "SF Pro Display", system-ui, sans-serif; letter-spacing: -0.035em; color: var(--paper); }
+  .word span { color: rgba(243, 236, 226, 0.45); }
+  .tag { position: absolute; left: 0; right: 0; bottom: 150px; text-align: center; font: 400 17px/1 "SF Mono", ui-monospace, Menlo, monospace; letter-spacing: 0.04em; color: rgba(243, 236, 226, 0.82); }
+</style>
+</head>
+<body>
+<div class="poster" id="poster">
+  <canvas id="bg" width="2560" height="1280"></canvas>
+  <div class="grid">
+    <i class="v" style="left: 33.4%"></i><i class="v" style="left: 66.6%"></i>
+    <i class="h" style="top: 41%"></i><i class="h" style="top: 59%"></i>
+  </div>
+  <div class="mark">
+    <!-- the app icon's book-"A", drawn alone -->
+    <svg viewBox="210 190 604 620" aria-hidden="true">
+      <path d="M512 214 L 236 800 L 318 800 L 512 360 L 706 800 L 788 800 Z" fill="#f3ece2"/>
+      <path d="M512 360 C 486 520 452 660 410 790" fill="none" stroke="#f3ece2" stroke-width="30" stroke-linecap="round"/>
+      <path d="M512 360 C 538 520 572 660 614 790" fill="none" stroke="#f3ece2" stroke-width="30" stroke-linecap="round"/>
+      <path d="M352 596 H 672" stroke="#c2602f" stroke-width="64" stroke-linecap="round"/>
+      <path d="M484 620 V 742 L 512 714 L 540 742 V 620 Z" fill="#c2602f"/>
+    </svg>
+    <div class="word">anagnost</div>
+  </div>
+  <div class="tag">the PDF reader your coding agent can see</div>
+</div>
+<script>
+  // Background: the app itself, as a dark mosaic that smears into reading lines toward the bottom.
+  const src = new Image();
+  src.onload = () => {
+    const c = document.getElementById("bg");
+    const g = c.getContext("2d");
+    const W = c.width, H = c.height;
+    // 1. Mosaic: draw tiny, scale up without smoothing.
+    const cols = 80, rows = 40;
+    const t = document.createElement("canvas");
+    t.width = cols; t.height = rows;
+    const tg = t.getContext("2d");
+    tg.drawImage(src, 0, 0, cols, rows);
+    const px = tg.getImageData(0, 0, cols, rows).data;
+    const cw = W / cols, ch = H / rows;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = (y * cols + x) * 4;
+        const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+        // Darken hard and keep a little variation; fade the edges toward ink.
+        const edge = Math.min(1, Math.min(x, cols - 1 - x) / 6) * Math.min(1, Math.min(y, rows - 1 - y) / 4);
+        const v = Math.round(10 + Math.pow(lum / 255, 1.8) * 96 * (0.3 + 0.7 * edge));
+        g.fillStyle = `rgb(${v},${v + 1},${v + 3})`;
+        g.fillRect(Math.floor(x * cw), Math.floor(y * ch), Math.ceil(cw), Math.ceil(ch));
+      }
+    }
+    // 2. Reading lines: in the lower third, stretch rows of the mosaic sideways into streaks.
+    const startY = Math.floor(H * 0.64);
+    for (let y = startY; y < H; y += 6) {
+      const k = (y - startY) / (H - startY);
+      const shift = Math.round((Math.sin(y * 0.05) * 0.5 + 0.5) * 360 * k + 40);
+      const strip = g.getImageData(0, y, W, 4);
+      g.putImageData(strip, shift % 2 ? shift : -shift, y);
+      g.fillStyle = `rgba(13,15,18,${0.3 + 0.55 * k})`;
+      g.fillRect(0, y + 3, W, 3);
+    }
+    // Dim the reading lines so the tagline reads over them.
+    g.fillStyle = "rgba(13,15,18,0.5)";
+    g.fillRect(0, startY, W, H - startY);
+    // A quieter band behind the wordmark, between the dashed guides.
+    g.fillStyle = "rgba(13,15,18,0.62)";
+    g.fillRect(0, Math.round(H * 0.41), W, Math.round(H * 0.18));
+    // 3. Fine grain, so flat blocks don't band.
+    const img = g.getImageData(0, 0, W, H);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const n = (Math.random() - 0.5) * 7;
+      img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
+    }
+    g.putImageData(img, 0, 0);
+    document.body.dataset.ready = "1";
+  };
+  src.src = "../.github/assets/screenshot-dark.png"; // serve the repo root over http to render
+</script>
+</body>
+</html>
