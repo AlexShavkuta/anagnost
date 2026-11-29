@@ -31,6 +31,37 @@ function Swatch({ color, active, onClick, label }: { color: HighlightColor; acti
   );
 }
 
+const WORD = /[\p{L}\p{N}\p{M}'’-]/u;
+
+/** Widen a text selection to whole words at both ends, as reading apps do, so a drag that stops
+ *  mid-word still selects (and highlights) the word. Works within the text node at each end;
+ *  pdf.js puts a word in one span. */
+function snapToWords(sel: Selection) {
+  const r = sel.getRangeAt(0).cloneRange();
+  const { startContainer: sc, endContainer: ec } = r;
+  let { startOffset: so, endOffset: eo } = r;
+  if (sc.nodeType === Node.TEXT_NODE) {
+    const t = (sc as Text).data;
+    // Skip spaces at the start, then back up to the start of the word.
+    const limit = sc === ec ? eo : t.length;
+    while (so < limit && /\s/.test(t[so])) so++;
+    if (so < t.length && WORD.test(t[so] ?? "")) while (so > 0 && WORD.test(t[so - 1])) so--;
+  }
+  if (ec.nodeType === Node.TEXT_NODE) {
+    const t = (ec as Text).data;
+    // Drop spaces at the end, then run on to the end of the word.
+    const limit = sc === ec ? so : 0;
+    while (eo > limit && /\s/.test(t[eo - 1])) eo--;
+    if (eo > 0 && WORD.test(t[eo - 1] ?? "")) while (eo < t.length && WORD.test(t[eo])) eo++;
+  }
+  if (sc === ec && so >= eo) return;
+  if (so === r.startOffset && eo === r.endOffset) return;
+  // Keep the direction the user dragged in.
+  const backward = sel.anchorNode === ec && sel.anchorOffset === r.endOffset && !(sc === ec && r.startOffset === r.endOffset);
+  if (backward) sel.setBaseAndExtent(ec, eo, sc, so);
+  else sel.setBaseAndExtent(sc, so, ec, eo);
+}
+
 /** Keep a floating element inside the window. */
 function clampTo(x: number, y: number, w: number, h: number) {
   return { left: Math.max(8, Math.min(x, window.innerWidth - w - 8)), top: Math.max(8, Math.min(y, window.innerHeight - h - 8)) };
@@ -45,6 +76,7 @@ export function SelectionToolbar({ renderer, root }: { renderer: RefObject<PageR
     const check = () => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return setPos(null);
+      snapToWords(sel);
       const box = sel.getRangeAt(0).getBoundingClientRect();
       if (!box.width) return setPos(null);
       setPos(clampTo(box.left + box.width / 2 - 110, box.top - 44, 220, 36));

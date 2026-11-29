@@ -41,7 +41,7 @@ function OcrBanner() {
           {all
             ? `This PDF is scanned: none of its ${missing} pages has text.`
             : `${missing} ${missing === 1 ? "page has" : "pages have"} no text layer, likely scanned.`}{" "}
-          Recognize {missing === 1 ? "it" : "them"} on this Mac so the tutor, map and search can read {missing === 1 ? "it" : "them"}.
+          Recognize {missing === 1 ? "it" : "them"} on this Mac so the agent, map and search can read {missing === 1 ? "it" : "them"}.
         </p>
         <Button size="xs" variant="outline" onClick={() => useApp.getState().recognize()}>
           Recognize {missing} {missing === 1 ? "page" : "pages"}
@@ -146,7 +146,7 @@ function CurrentSection({ s }: { s: Section }) {
                 {s.questions.map((q) => (
                   <li key={q}>
                     <button
-                      title="Have the tutor quiz you on this"
+                      title="Have the agent quiz you on this"
                       className="block text-left leading-snug hover:text-primary hover:underline"
                       onClick={() =>
                         sendChat(`Quiz me on this question, one step at a time. Don't give the answer until I've tried:\n\n"${q}"`, s.id).catch(() => {})

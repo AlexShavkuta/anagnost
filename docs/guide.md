@@ -2,12 +2,12 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/screenshot-dark.png" />
-  <img src="../.github/assets/screenshot-light.png" alt="Anagnost: a PDF open in the middle, its map of sections on the left, and the tutor answering a question with page references on the right" />
+  <img src="../.github/assets/screenshot-light.png" alt="Anagnost: a PDF open in the middle, its map of sections on the left, and the agent answering a question with page references on the right" />
 </picture>
 
 Anagnost (from *anagnōstēs*, Greek for the reader who read texts aloud to you) is a macOS PDF reader for studying long technical documents with a model and with your coding agent.
 
-The window is laid out like VS Code: the PDF in the middle, a side bar on the left (Map, Search, Notes, Library), the tutor on the right, and a status bar. Drag the edges to resize; `⌘B` and `⌥⌘B` hide the side bars; `⌘K` opens a command palette that jumps to any section; `⌘F` searches. In the tutor box, type `/` for its actions.
+The window is laid out like VS Code: the PDF in the middle, a side bar on the left (Map, Search, Notes, Library), the agent panel on the right, and a status bar. Drag the edges to resize; `⌘B` and `⌥⌘B` hide the side bars; `⌘K` opens a command palette that jumps to any section; `⌘F` searches. In the agent box, type `/` for its actions.
 
 ## Install and update
 
@@ -23,6 +23,10 @@ When a new version is released, Anagnost shows a popup in the bottom-right corne
 
 To build from source instead, see [development.md](development.md).
 
+## Tabs
+
+Open several PDFs, or the same PDF more than once, in tabs. Opening a PDF that's already open switches to its tab; **Open in New Tab** (`⇧⌘D`, File menu or `⌘K`) opens the current one again, at the same page, with its own agent conversation. `⌘T` opens a new tab, `⌘W` closes one, `⌃Tab` / `⌃⇧Tab` and `⌘1`–`⌘9` switch. Tabs and their pages come back when you reopen the app; each loads when you first switch to it.
+
 ## Highlights, notes and search
 
 - **Highlight**: select text in the PDF and pick a color from the bar that appears, or **Add note** to highlight it and write a note. Click highlighted text to change its color, edit the note, or delete it. A dot marks highlights that have a note.
@@ -31,9 +35,9 @@ To build from source instead, see [development.md](development.md).
 
 ## The model: Anthropic or Cursor (bring your own key)
 
-In **Settings → Tutor and map**, choose which account answers:
+In **Settings → Agent and map**, choose which account answers:
 
-- **Anthropic API key**: calls the Claude API directly. The tutor uses `claude-opus-5-5` by default; the map has its own model setting (see below).
+- **Anthropic API key**: calls the Claude API directly. The agent uses `claude-opus-5-5` by default; the map has its own model setting (see below).
 - **Cursor API key**: runs your Cursor plan through Cursor's CLI, `cursor-agent`. Create a key in the Cursor dashboard under Integrations, and install the CLI with `curl https://cursor.com/install -fsS | bash` if you don't have it. Leave Model empty for Cursor's default, or pick one of the models your account offers from the suggestions.
 
 Keys are kept in `keys.json` in the app's data folder, readable only by your user (mode 600). The app never touches the Keychain: it's only ad-hoc signed, so the Keychain would ask for your password after every update. `ANTHROPIC_API_KEY` and `CURSOR_API_KEY` in the environment work as fallbacks.
@@ -58,11 +62,11 @@ When a PDF has pages with no text layer, the Map view offers to recognize them. 
 - **Settings → Text recognition → Install and load** downloads the official macOS build of llama.cpp (about 17 MB) into the app's data folder, then downloads (about 4.8 GB, into `~/.cache/huggingface/hub`) and loads the model. A Homebrew copy (`brew install llama.cpp`), one on your `PATH`, or a path set in Settings works too.
 - By default the model loads when Anagnost opens and stays loaded while it's open (about 5 GB of memory). Turn this off to load it on first use and unload it after 5 idle minutes. It never starts a download on its own.
 - Speed: about 20 seconds per page on an M2 Pro.
-- Recognized text replaces the empty page text, so the tutor, the map, search and your agent all use it. A scanned PDF without bookmarks is re-split into sections once it has text.
+- Recognized text replaces the empty page text, so the agent, the map, search and Claude Code or Cursor all use it. A scanned PDF without bookmarks is re-split into sections once it has text.
 
 ## Connecting Claude Code or Cursor (MCP)
 
-While Anagnost is open it runs an MCP server, so a coding agent can work with the PDF you have open. **Settings → Connect an agent** shows the setup with your own token:
+While Anagnost is open it runs an MCP server, so a coding agent can work with the PDF you have open. **Settings → Connect Claude Code or Cursor** shows the setup with your own token:
 
 - **Claude Code**: run the `claude mcp add --transport http anagnost http://127.0.0.1:7337/mcp --header "Authorization: Bearer <token>"` command once.
 - **Cursor**: click **Add to Cursor** and confirm in Cursor, or paste the JSON shown into `~/.cursor/mcp.json`. `cursor-agent` reads the same file.

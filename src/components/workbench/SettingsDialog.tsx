@@ -246,8 +246,8 @@ export function SettingsDialog() {
             }}
           >
             <section className="pt-1 pb-4">
-              <h3 className="mb-0.5 font-semibold">Tutor and map</h3>
-              <p className="mb-2 text-xs text-muted-foreground">Which account answers in the tutor and builds the map. Keys stay on this Mac, in a file only your user account can read.</p>
+              <h3 className="mb-0.5 font-semibold">Agent and map</h3>
+              <p className="mb-2 text-xs text-muted-foreground">Which account answers in the agent panel and builds the map. Keys stay on this Mac, in a file only your user account can read.</p>
               <Choice<Provider> id="provider" label="Provider" value={provider} onChange={setProvider} options={[["anthropic", "Anthropic API key"], ["cursor", "Cursor API key"]]} />
               {provider === "anthropic" ? (
                 <>
@@ -257,7 +257,7 @@ export function SettingsDialog() {
                     <FieldDescription>From console.anthropic.com.{settings.has_api_key && " A key is saved; leave this empty to keep it."}</FieldDescription>
                   </Field>
                   <Field className={field}>
-                    <FieldLabel className="text-xs sm:text-xs">Tutor model</FieldLabel>
+                    <FieldLabel className="text-xs sm:text-xs">Agent model</FieldLabel>
                     <Input id="model" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} className={input} />
                   </Field>
                   <Field className={field}>
@@ -311,7 +311,7 @@ export function SettingsDialog() {
             </section>
 
             <section className="border-t py-4">
-              <h3 className="mb-0.5 font-semibold">Connect an agent</h3>
+              <h3 className="mb-0.5 font-semibold">Connect Claude Code or Cursor</h3>
               <p className="mb-2 text-xs text-muted-foreground">
                 Anagnost runs an MCP server while it's open. Connect Claude Code or Cursor, then ask it about the PDF you have open: it can read the
                 document, see your page and selection, move the viewer, and write to the map and notes.
@@ -340,10 +340,10 @@ export function SettingsDialog() {
               {settings.mcp_error && <p className="mt-2 text-xs text-destructive-foreground">The MCP server isn't running: {settings.mcp_error}</p>}
             </section>
 
-            <section className="border-t py-4">
+            <section id="ocr" className="border-t py-4">
               <h3 className="mb-0.5 font-semibold">Text recognition</h3>
               <p className="mb-2 text-xs text-muted-foreground">
-                Scanned pages have no text, so the tutor can't read them. Anagnost recognizes them on this Mac with{" "}
+                Scanned pages have no text, so the agent can't read them. Anagnost recognizes them on this Mac with{" "}
                 <a className="text-primary hover:underline" href="https://huggingface.co/baidu/Qianfan-OCR">Qianfan-OCR</a> through llama.cpp. Nothing leaves your Mac.
               </p>
               {ocr && (

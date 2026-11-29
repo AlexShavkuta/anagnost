@@ -1,6 +1,6 @@
 import { ArrowUpCircle, Check, Cpu, Plug, Sparkles, Square } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
-import { api, dollars, tokens } from "@/lib/api";
+import { dollars, tokens } from "@/lib/api";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -74,7 +74,7 @@ export function StatusBar() {
         )}
         {pdf && <span className={item}>Page {page} of {pdf.numPages}</span>}
         {ocrServer.state === "ready" && (
-          <button className={button} onClick={() => api.ocrStop()} title="Qianfan-OCR is in memory (~5 GB) and unloads after 5 idle minutes. Click to unload it now.">
+          <button className={button} onClick={() => openSettings("ocr")} title="Qianfan-OCR, for scanned pages, is loaded (about 5 GB of memory). Click for text recognition settings.">
             <Cpu className="size-3.5" />
             OCR model loaded
           </button>

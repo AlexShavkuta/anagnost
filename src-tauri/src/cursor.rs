@@ -133,7 +133,25 @@ impl Cursor {
 }
 
 impl Cursor {
+    /// The same, on Cursor's default model.
+    pub fn without_model(&self) -> Option<Cursor> {
+        self.model.as_ref()?;
+        Some(Cursor { model: None, ..self.clone() })
+    }
+
+    pub fn model_name(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     fn explain(&self, message: &str, code: Option<i32>) -> String {
+        if is_rejected(message) {
+            let model = self.model.as_deref().map_or("Cursor's default model".to_string(), |m| format!("the model \"{m}\""));
+            return format!(
+                "Cursor couldn't answer: the provider behind {model} rejected the request ([invalid_argument]). \
+                 This usually means the model can't take a request this long, or it isn't usable on your plan right now. \
+                 Pick another model in Settings → Model provider, or leave Model empty for Cursor's default."
+            );
+        }
         if is_model_error(message) {
             let model = self.model.as_deref().unwrap_or("the default model");
             return format!(
@@ -159,6 +177,11 @@ impl Cursor {
         }
         Ok(parse_models(&stdout))
     }
+}
+
+/// Cursor's catch-all for a provider refusing a request (too long, a model or plan problem).
+pub fn is_rejected(message: &str) -> bool {
+    message.contains("invalid_argument")
 }
 
 /// cursor-agent rejects an unknown or unavailable model with a list of the ones it accepts.

@@ -25,7 +25,7 @@ export function TitleBar() {
         <IconButton label="Toggle Side Bar" shortcut="⌘B" onClick={() => setLeftOpen(!leftOpen)} aria-pressed={leftOpen}>
           <PanelLeft className={cn(!leftOpen && "opacity-50")} />
         </IconButton>
-        <IconButton label="Toggle Tutor" shortcut="⌥⌘B" onClick={() => setRightOpen(!rightOpen)} aria-pressed={rightOpen}>
+        <IconButton label="Toggle agent" shortcut="⌥⌘B" onClick={() => setRightOpen(!rightOpen)} aria-pressed={rightOpen}>
           <PanelRight className={cn(!rightOpen && "opacity-50")} />
         </IconButton>
       </div>

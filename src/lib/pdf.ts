@@ -9,13 +9,22 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.mjs",
 export { pdfjs };
 export type { PDFDocumentProxy };
 
-let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
+/** Each open PDF's loading task, which is what frees its worker memory. */
+const tasks = new Map<PDFDocumentProxy, ReturnType<typeof pdfjs.getDocument>>();
 
-/** Load a PDF, destroying the previously loaded one. */
+/** Load a PDF. Several can be open at once (one per tab); free each with releasePdf. */
 export async function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
-  await loadingTask?.destroy();
-  loadingTask = pdfjs.getDocument({ data: bytes });
-  return loadingTask.promise;
+  const task = pdfjs.getDocument({ data: bytes });
+  const pdf = await task.promise;
+  tasks.set(pdf, task);
+  return pdf;
+}
+
+export function releasePdf(pdf: PDFDocumentProxy) {
+  const task = tasks.get(pdf);
+  tasks.delete(pdf);
+  // After the viewer has switched away and cancelled its drawing.
+  setTimeout(() => task?.destroy(), 2000);
 }
 
 export async function extractText(p: PDFDocumentProxy, onProgress: (done: number) => void): Promise<string[]> {
