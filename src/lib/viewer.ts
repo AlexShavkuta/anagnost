@@ -5,6 +5,7 @@
 // comes near the viewport (or every page you click through quickly) makes them all compete,
 // so the page you want waits behind ones you've already left, and the UI stutters.
 
+import type { Highlight } from "./api";
 import { perf } from "./perf";
 import { pdfjs, type PDFDocumentProxy } from "./pdf";
 
@@ -31,6 +32,15 @@ export class PageRenderer {
   private settleTimer: number | undefined;
   private busy: { page: number; cancel(): void } | null = null;
   private nearObs: IntersectionObserver;
+  /** Saved highlights by page, and the one being edited (outlined). */
+  private highlights = new Map<number, Highlight[]>();
+  private activeHighlight: number | null = null;
+  /** The search being shown: matches per page (from the text layers built so far), and the
+   *  current match, scrolled into view once its page's text exists. */
+  private searchRegex: RegExp | null = null;
+  private searchRanges = new Map<number, Range[]>();
+  private searchCurrent: { page: number; index: number } | null = null;
+  private revealCurrent = false;
   private farObs: IntersectionObserver;
 
   constructor(
@@ -198,6 +208,7 @@ export class PageRenderer {
     const old = div.querySelector("canvas");
     if (old) old.width = old.height = 0;
     div.replaceChildren(canvas);
+    this.paintHighlights(n);
     this.states.set(n, { scale, canvas: true, text: false });
   }
 
@@ -232,6 +243,188 @@ export class PageRenderer {
     }
     div.querySelector(".textLayer")?.remove();
     div.appendChild(textDiv);
+    this.markSearch(n);
+  }
+
+  // ---------- highlights ----------
+
+  setHighlights(list: Highlight[], active: number | null) {
+    this.highlights.clear();
+    for (const h of list) this.highlights.set(h.page, [...(this.highlights.get(h.page) ?? []), h]);
+    this.activeHighlight = active;
+    for (const [n, st] of this.states) if (st.canvas) this.paintHighlights(n);
+  }
+
+  private paintHighlights(n: number) {
+    const div = this.pageElement(n);
+    if (!div) return;
+    div.querySelector(".hlLayer")?.remove();
+    const list = this.highlights.get(n);
+    if (!list?.length) return;
+    const layer = document.createElement("div");
+    layer.className = "hlLayer";
+    for (const h of list) {
+      for (const [x, y, w, hgt] of h.rects) {
+        const r = document.createElement("div");
+        r.dataset.color = h.color;
+        if (h.id === this.activeHighlight) r.dataset.active = "";
+        Object.assign(r.style, { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${hgt * 100}%` });
+        layer.appendChild(r);
+      }
+      const last = h.rects[h.rects.length - 1];
+      if (h.note.trim() && last) {
+        const dot = document.createElement("i");
+        Object.assign(dot.style, { left: `${(last[0] + last[2]) * 100}%`, top: `${last[1] * 100}%` });
+        layer.appendChild(dot);
+      }
+    }
+    // Under the text layer, which comes after the canvas.
+    div.insertBefore(layer, div.querySelector(".textLayer"));
+  }
+
+  /** Where a highlight's last line is on screen (the page's box is known even before it draws). */
+  highlightBox(h: Highlight): { left: number; top: number; bottom: number } | null {
+    const div = this.pageElement(h.page);
+    const last = h.rects[h.rects.length - 1];
+    if (!div || !last) return null;
+    const b = div.getBoundingClientRect();
+    const first = h.rects[0];
+    return { left: b.left + first[0] * b.width, top: b.top + first[1] * b.height, bottom: b.top + (last[1] + last[3]) * b.height };
+  }
+
+  /** The highlight under a point on screen, if any. */
+  highlightAt(x: number, y: number): Highlight | null {
+    const page = this.pageAtPoint(x, y);
+    if (!page) return null;
+    const box = page.div.getBoundingClientRect();
+    const fx = (x - box.left) / box.width;
+    const fy = (y - box.top) / box.height;
+    for (const h of this.highlights.get(page.n) ?? []) {
+      if (h.rects.some(([rx, ry, rw, rh]) => fx >= rx && fx <= rx + rw && fy >= ry && fy <= ry + rh)) return h;
+    }
+    return null;
+  }
+
+  private pageAtPoint(x: number, y: number) {
+    for (const n of this.near) {
+      const div = this.pageElement(n);
+      const b = div?.getBoundingClientRect();
+      if (div && b && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return { n, div };
+    }
+    return null;
+  }
+
+  /** Turn the current text selection into highlight rectangles, one entry per page. Rectangles
+   *  are merged per line and stored as fractions of the page, so they hold at any zoom. */
+  selectionToHighlights(sel: Selection): { page: number; rects: Highlight["rects"]; text: string }[] {
+    if (sel.rangeCount === 0 || sel.isCollapsed) return [];
+    const range = sel.getRangeAt(0);
+    const byPage = new Map<number, { div: HTMLElement; rects: DOMRect[] }>();
+    for (const r of range.getClientRects()) {
+      if (r.width < 1 || r.height < 1) continue;
+      const page = this.pageAtPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!page) continue;
+      const entry = byPage.get(page.n) ?? { div: page.div, rects: [] };
+      entry.rects.push(r);
+      byPage.set(page.n, entry);
+    }
+    const out: { page: number; rects: Highlight["rects"]; text: string }[] = [];
+    for (const [n, { div, rects }] of [...byPage].sort((a, b) => a[0] - b[0])) {
+      const box = div.getBoundingClientRect();
+      const lines: { top: number; bottom: number; left: number; right: number }[] = [];
+      for (const r of rects.sort((a, b) => a.top - b.top || a.left - b.left)) {
+        const line = lines.find((l) => Math.abs((l.top + l.bottom) / 2 - (r.top + r.bottom) / 2) < r.height / 2 && r.left <= l.right + 6);
+        if (line) {
+          line.left = Math.min(line.left, r.left);
+          line.right = Math.max(line.right, r.right);
+          line.top = Math.min(line.top, r.top);
+          line.bottom = Math.max(line.bottom, r.bottom);
+        } else lines.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+      }
+      const frac = lines.map(
+        (l) => [(l.left - box.left) / box.width, (l.top - box.top) / box.height, (l.right - l.left) / box.width, (l.bottom - l.top) / box.height] as [number, number, number, number],
+      );
+      // The selected text on this page: the selection clipped to this page's text layer.
+      let text = "";
+      const layer = div.querySelector(".textLayer");
+      if (layer) {
+        const clip = document.createRange();
+        clip.selectNodeContents(layer);
+        if (range.compareBoundaryPoints(Range.START_TO_START, clip) > 0) clip.setStart(range.startContainer, range.startOffset);
+        if (range.compareBoundaryPoints(Range.END_TO_END, clip) < 0) clip.setEnd(range.endContainer, range.endOffset);
+        text = clip.toString();
+      }
+      out.push({ page: n, rects: frac, text: (text || sel.toString()).replace(/\s+/g, " ").trim() });
+    }
+    return out;
+  }
+
+  // ---------- search ----------
+
+  /** Mark every match of `query` on pages whose text exists; `current` gets its own color and is
+   *  scrolled into view (now, or as soon as its page's text is built). */
+  setSearch(query: string, current: { page: number; index: number } | null, reveal: boolean) {
+    const words = query.trim().split(/\s+/).filter(Boolean);
+    this.searchRegex = words.length ? new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"), "gi") : null;
+    this.searchCurrent = current;
+    this.revealCurrent = reveal && !!current;
+    this.searchRanges.clear();
+    for (const [n, st] of this.states) if (st.text) this.findMatches(n);
+    this.paintSearch();
+  }
+
+  private markSearch(n: number) {
+    if (!this.searchRegex) return;
+    this.findMatches(n);
+    this.paintSearch();
+  }
+
+  private findMatches(n: number) {
+    const layer = this.pageElement(n)?.querySelector(".textLayer");
+    if (!layer || !this.searchRegex) return;
+    // Concatenate the text nodes in order, remembering where each starts.
+    const nodes: { node: Text; start: number }[] = [];
+    let all = "";
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      nodes.push({ node: t, start: all.length });
+      all += t.data;
+    }
+    const at = (i: number) => {
+      let k = nodes.length - 1;
+      while (k > 0 && nodes[k].start > i) k--;
+      return { node: nodes[k].node, offset: Math.min(i - nodes[k].start, nodes[k].node.length) };
+    };
+    const ranges: Range[] = [];
+    for (const m of all.matchAll(this.searchRegex)) {
+      if (!m[0]) continue;
+      const a = at(m.index!);
+      const b = at(m.index! + m[0].length);
+      const r = document.createRange();
+      r.setStart(a.node, a.offset);
+      r.setEnd(b.node, b.offset);
+      ranges.push(r);
+    }
+    this.searchRanges.set(n, ranges);
+  }
+
+  private paintSearch() {
+    const registry = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
+    const HighlightCtor = (window as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+    if (!registry || !HighlightCtor) return; // older WebKit: no marks, navigation still works
+    const cur = this.searchCurrent;
+    const current = cur ? this.searchRanges.get(cur.page)?.[Math.min(cur.index, (this.searchRanges.get(cur.page)?.length ?? 1) - 1)] : undefined;
+    const others = [...this.searchRanges.values()].flat().filter((r) => r !== current);
+    if (others.length) registry.set("search", new HighlightCtor(...others));
+    else registry.delete("search");
+    if (current) registry.set("search-current", new HighlightCtor(current));
+    else registry.delete("search-current");
+    if (current && this.revealCurrent) {
+      this.revealCurrent = false;
+      const r = current.getBoundingClientRect();
+      const box = this.root.getBoundingClientRect();
+      if (r.top < box.top + 40 || r.bottom > box.bottom - 40) this.root.scrollTop += r.top - box.top - this.root.clientHeight / 3;
+    }
   }
 
   /** Free a far-away page; it draws again when it comes back. */
@@ -241,6 +434,7 @@ export class PageRenderer {
       this.busy = null;
     }
     if (!this.states.delete(n)) return;
+    if (this.searchRanges.delete(n)) this.paintSearch();
     const div = this.pageElement(n);
     const canvas = div?.querySelector("canvas");
     if (canvas) canvas.width = canvas.height = 0;

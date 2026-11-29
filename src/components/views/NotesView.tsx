@@ -16,8 +16,9 @@ const source: Record<string, { label: string; variant: "secondary" | "info" | "w
 export function NotesView() {
   const doc = useApp((s) => s.doc);
   const notes = useApp((s) => s.notes);
+  const highlights = useApp((s) => s.highlights);
   const page = useApp((s) => s.currentPage);
-  const { addNote, deleteNote, goToPage } = useApp.getState();
+  const { addNote, deleteNote, goToPage, editHighlight } = useApp.getState();
   const [text, setText] = useState("");
 
   const submit = async () => {
@@ -58,12 +59,29 @@ export function NotesView() {
               </Button>
             </div>
           </form>
-          {notes.length === 0 && (
+          {notes.length === 0 && highlights.length === 0 && (
             <EmptyState icon={<NotebookPen />} title="No notes yet">
-              Write one above, save a tutor answer, or select text in the PDF and add it from the tutor.
+              Write one above, save a tutor answer, or select text in the PDF to highlight it and add a note.
             </EmptyState>
           )}
           <ul className="min-h-0 flex-1 overflow-auto pb-3">
+            {highlights.map((h) => (
+              <li key={`h${h.id}`} className="border-t">
+                <button
+                  className="block w-full px-4 py-2 text-left hover:bg-accent/70"
+                  onClick={() => {
+                    goToPage(h.page);
+                    editHighlight(h.id);
+                  }}
+                >
+                  <div className="mb-1 text-[11px] text-muted-foreground tabular-nums">Highlight · p. {h.page}</div>
+                  <p className="line-clamp-3 border-l-2 pl-2 text-xs leading-relaxed" style={{ borderColor: `var(--hl-${h.color})` }}>
+                    {h.text}
+                  </p>
+                  {h.note.trim() && <p className="mt-1 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{h.note}</p>}
+                </button>
+              </li>
+            ))}
             {notes.map((n) => {
               const src = source[n.source] ?? { label: n.source, variant: "secondary" as const };
               return (

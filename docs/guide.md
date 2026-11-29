@@ -1,5 +1,10 @@
 # Using Anagnost
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/screenshot-dark.png" />
+  <img src="../.github/assets/screenshot-light.png" alt="Anagnost: a PDF open in the middle, its map of sections on the left, and the tutor answering a question with page references on the right" />
+</picture>
+
 Anagnost (from *anagnōstēs*, Greek for the reader who read texts aloud to you) is a macOS PDF reader for studying long technical documents with a model and with your coding agent.
 
 The window is laid out like VS Code: the PDF in the middle, a side bar on the left (Map, Search, Notes, Library), the tutor on the right, and a status bar. Drag the edges to resize; `⌘B` and `⌥⌘B` hide the side bars; `⌘K` opens a command palette that jumps to any section; `⌘F` searches. In the tutor box, type `/` for its actions.
@@ -17,6 +22,12 @@ xattr -dr com.apple.quarantine /Applications/Anagnost.app
 When a new version is released, Anagnost shows a popup in the bottom-right corner. **Update and restart** downloads it from GitHub Releases, checks its SHA-256, replaces the app and reopens it; updates installed this way don't need the step above. The app checks at launch and every 6 hours, and Settings → Updates checks on demand.
 
 To build from source instead, see [development.md](development.md).
+
+## Highlights, notes and search
+
+- **Highlight**: select text in the PDF and pick a color from the bar that appears, or **Add note** to highlight it and write a note. Click highlighted text to change its color, edit the note, or delete it. A dot marks highlights that have a note.
+- Highlights and notes are saved in the app's database, so they are there when you reopen the PDF. They're listed in the Notes view; click one to jump to it. Your agent can read them with the `list_highlights` tool.
+- **Search** (`⌘F`) looks through every page and lists every match. Matches are marked in the PDF; `↵` and `⇧↵` (or the arrows) step through them.
 
 ## The model: Anthropic or Cursor (bring your own key)
 
@@ -67,6 +78,7 @@ Then ask things like *"use anagnost to map out the document I have open"* or *"q
 | `go_to_page` | Scroll your viewer |
 | `save_section_analysis` / `set_overview` | Write to the map |
 | `mark_studied`, `add_note`, `list_notes` | Track progress and notes |
+| `list_highlights` | Passages you highlighted, with colors and notes |
 
 The server listens only on 127.0.0.1. It requires the bearer token and rejects browser requests (any request with an `Origin` header).
 

@@ -36,6 +36,13 @@
   --info-foreground: oklch(0.47 0.13 245);
   --warning: oklch(0.75 0.15 75);
   --warning-foreground: oklch(0.52 0.12 65);
+  /* Highlights sit on the white PDF page in both themes, so one set works for light and dark. */
+  --hl-yellow: oklch(0.9 0.16 95 / 0.55);
+  --hl-green: oklch(0.88 0.14 145 / 0.5);
+  --hl-blue: oklch(0.85 0.09 235 / 0.55);
+  --hl-pink: oklch(0.85 0.11 0 / 0.5);
+  --search-match: oklch(0.85 0.16 80 / 0.55);
+  --search-current: oklch(0.72 0.17 50 / 0.65);
   --border: oklch(0.91 0 0);
   --input: oklch(0.86 0 0);
   --ring: oklch(0.55 0.13 42);
@@ -148,7 +155,22 @@
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 3px rgb(0 0 0 / 0.12);
 }
 .pdfViewer .page canvas { display: block; }
-.pdfViewer .textLayer { user-select: text; -webkit-user-select: text; }
+.pdfViewer .textLayer { user-select: text; -webkit-user-select: text; z-index: 2; }
+
+/* Highlights: under the transparent text layer, so selecting and clicking text still works. */
+.pdfViewer .hlLayer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.pdfViewer .hlLayer > div { position: absolute; border-radius: 2px; mix-blend-mode: multiply; }
+.pdfViewer .hlLayer > div[data-color="yellow"] { background: var(--hl-yellow); }
+.pdfViewer .hlLayer > div[data-color="green"] { background: var(--hl-green); }
+.pdfViewer .hlLayer > div[data-color="blue"] { background: var(--hl-blue); }
+.pdfViewer .hlLayer > div[data-color="pink"] { background: var(--hl-pink); }
+.pdfViewer .hlLayer > div[data-active] { outline: 1.5px solid var(--primary); outline-offset: 1px; }
+/* A small mark at the end of a highlight that has a note. */
+.pdfViewer .hlLayer > i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); transform: translate(-2px, -3px); }
+
+/* Search matches (CSS Custom Highlight API: no DOM changes to the text layer). */
+::highlight(search) { background-color: var(--search-match); color: transparent; }
+::highlight(search-current) { background-color: var(--search-current); color: transparent; }
 
 /* ---------- rendered Markdown (tutor answers, notes, overview) ---------- */
 .md { overflow-wrap: anywhere; }

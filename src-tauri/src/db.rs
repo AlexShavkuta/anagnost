@@ -67,6 +67,23 @@ pub fn open(path: &Path) -> Result<Connection> {
     if !has_ocr {
         conn.execute_batch("ALTER TABLE pages ADD COLUMN ocr INTEGER NOT NULL DEFAULT 0;")?;
     }
+    // v3: highlights. Rectangles are fractions of the page's width and height, so they stay put
+    // at any zoom: [[x, y, w, h], ...].
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS highlights (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id      TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page        INTEGER NOT NULL,
+            rects       TEXT NOT NULL,
+            text        TEXT NOT NULL,
+            color       TEXT NOT NULL,
+            note        TEXT NOT NULL DEFAULT '',
+            created_at  INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS highlights_doc ON highlights(doc_id, page);
+        "#,
+    )?;
     Ok(conn)
 }
 
@@ -353,47 +370,105 @@ pub fn rechunk_if_generated(conn: &mut Connection, doc_id: &str) -> Result<bool>
 #[derive(Serialize, Clone, Debug)]
 pub struct SearchHit {
     pub page: i64,
+    /// Which match on its page this is, from 0, in reading order.
+    pub index: usize,
     pub snippet: String,
 }
 
-pub fn search(conn: &Connection, doc_id: &str, query: &str) -> Result<Vec<SearchHit>> {
-    let q = query.to_lowercase();
+#[derive(Serialize, Clone, Debug)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+    /// Matches in the whole document, which can exceed the hits returned.
+    pub total: usize,
+    pub pages: usize,
+}
+
+/// Matches returned with snippets; the total still counts every one.
+const MAX_HITS: usize = 1000;
+
+/// Every case-insensitive match of `query` in the document, page by page. Whitespace in the
+/// query matches any run of whitespace in the text, since page text breaks lines anywhere.
+pub fn search(conn: &Connection, doc_id: &str, query: &str) -> Result<SearchResults> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut st = conn.prepare("SELECT page, text FROM pages WHERE doc_id = ?1 ORDER BY page")?;
     let rows = st.query_map([doc_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    let mut hits = Vec::new();
+    let (mut hits, mut total, mut pages) = (Vec::new(), 0, 0);
     for row in rows {
         let (page, text) = row?;
-        if let Some((pos, len)) = find_ci(&text, &q) {
-            let start = floor_char(&text, pos.saturating_sub(120));
-            let end = floor_char(&text, (pos + len + 120).min(text.len()));
-            hits.push(SearchHit { page, snippet: text[start..end].replace('\n', " ") });
-            if hits.len() >= 30 {
-                break;
+        let found = find_all_ci(&text, &words);
+        if !found.is_empty() {
+            pages += 1;
+        }
+        for (index, (pos, end)) in found.into_iter().enumerate() {
+            total += 1;
+            if hits.len() < MAX_HITS {
+                // Start and end the snippet on whole words.
+                let mut start = floor_char(&text, pos.saturating_sub(70));
+                if start > 0 {
+                    start = text[start..pos].find(char::is_whitespace).map_or(pos, |i| start + i);
+                }
+                let mut stop = floor_char(&text, (end + 90).min(text.len()));
+                if stop < text.len() {
+                    stop = text[end..stop].rfind(char::is_whitespace).map_or(stop, |i| end + i);
+                }
+                let snippet = text[start..stop].split_whitespace().collect::<Vec<_>>().join(" ");
+                hits.push(SearchHit { page, index, snippet });
             }
         }
     }
-    Ok(hits)
+    Ok(SearchResults { hits, total, pages })
 }
 
-/// Case-insensitive find that returns a byte range in `text` itself (lowercasing can change
-/// byte lengths, so offsets into a lowercased copy don't map back).
-fn find_ci(text: &str, lower_query: &str) -> Option<(usize, usize)> {
-    if lower_query.is_empty() {
-        return None;
+/// All non-overlapping matches of the lowercased `words`, separated by any whitespace, as byte
+/// ranges in `text` itself (lowercasing can change byte lengths, so a lowercased copy won't do).
+fn find_all_ci(text: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if words.is_empty() {
+        return out;
     }
-    for (i, _) in text.char_indices() {
-        let mut lowered = String::new();
-        for (j, c) in text[i..].char_indices() {
-            lowered.extend(c.to_lowercase());
-            if lowered.len() >= lower_query.len() {
-                if lowered == lower_query {
-                    return Some((i, j + c.len_utf8()));
-                }
-                break;
+    let first = words[0].chars().next();
+    let mut from = 0;
+    while from < text.len() {
+        let Some((i, _)) = text[from..].char_indices().find(|(_, c)| c.to_lowercase().next() == first) else { break };
+        let at = from + i;
+        match match_words(text, at, words) {
+            Some(end) => {
+                out.push((at, end));
+                from = end;
             }
-            if !lower_query.starts_with(&lowered) {
-                break;
+            None => from = at + text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    out
+}
+
+/// If `words` match at byte `at`, separated by whitespace, the byte where the match ends.
+fn match_words(text: &str, at: usize, words: &[String]) -> Option<usize> {
+    let mut pos = at;
+    for (w, word) in words.iter().enumerate() {
+        if w > 0 {
+            let rest = &text[pos..];
+            let gap = rest.len() - rest.trim_start().len();
+            if gap == 0 {
+                return None;
             }
+            pos += gap;
+        }
+        pos = match_word(text, pos, word)?;
+    }
+    Some(pos)
+}
+
+fn match_word(text: &str, pos: usize, word: &str) -> Option<usize> {
+    let mut want = word.chars().peekable();
+    for (j, c) in text[pos..].char_indices() {
+        for lc in c.to_lowercase() {
+            if want.next() != Some(lc) {
+                return None;
+            }
+        }
+        if want.peek().is_none() {
+            return Some(pos + j + c.len_utf8());
         }
     }
     None
@@ -404,6 +479,62 @@ fn floor_char(s: &str, mut i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+// ---------- highlights ----------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Highlight {
+    pub id: i64,
+    pub page: i64,
+    pub rects: Vec<[f64; 4]>,
+    pub text: String,
+    pub color: String,
+    pub note: String,
+    pub created_at: i64,
+}
+
+pub fn highlights(conn: &Connection, doc_id: &str) -> Result<Vec<Highlight>> {
+    let mut st = conn.prepare(
+        "SELECT id, page, rects, text, color, note, created_at FROM highlights WHERE doc_id = ?1 ORDER BY page, id",
+    )?;
+    let rows = st.query_map([doc_id], |r| {
+        let rects: String = r.get(2)?;
+        Ok(Highlight {
+            id: r.get(0)?,
+            page: r.get(1)?,
+            rects: serde_json::from_str(&rects).unwrap_or_default(),
+            text: r.get(3)?,
+            color: r.get(4)?,
+            note: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn add_highlight(conn: &Connection, doc_id: &str, page: i64, rects: &[[f64; 4]], text: &str, color: &str, note: &str) -> Result<Highlight> {
+    let created_at = now();
+    conn.execute(
+        "INSERT INTO highlights(doc_id, page, rects, text, color, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![doc_id, page, serde_json::to_string(rects)?, text, color, note, created_at],
+    )?;
+    Ok(Highlight { id: conn.last_insert_rowid(), page, rects: rects.to_vec(), text: text.into(), color: color.into(), note: note.into(), created_at })
+}
+
+pub fn update_highlight(conn: &Connection, doc_id: &str, id: i64, color: Option<&str>, note: Option<&str>) -> Result<()> {
+    if let Some(c) = color {
+        conn.execute("UPDATE highlights SET color = ?3 WHERE doc_id = ?1 AND id = ?2", params![doc_id, id, c])?;
+    }
+    if let Some(n) = note {
+        conn.execute("UPDATE highlights SET note = ?3 WHERE doc_id = ?1 AND id = ?2", params![doc_id, id, n])?;
+    }
+    Ok(())
+}
+
+pub fn delete_highlight(conn: &Connection, doc_id: &str, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM highlights WHERE doc_id = ?1 AND id = ?2", params![doc_id, id])?;
+    Ok(())
 }
 
 // ---------- sections ----------
@@ -583,8 +714,8 @@ mod tests {
         let pages = vec!["Alpha beta".to_string(), "Gamma Délta epsilon".to_string()];
         ingest(&mut c, "d", "/x.pdf", "Doc", &pages, &[]).unwrap();
         let hits = search(&c, "d", "délta").unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].page, 2);
+        assert_eq!(hits.hits.len(), 1);
+        assert_eq!(hits.hits[0].page, 2);
         let id = sections(&c, "d").unwrap()[0].id;
         let concepts = vec![Concept { term: "t".into(), explanation: "e".into() }];
         assert!(save_section_analysis(&c, "d", id, "sum", &concepts, &["q?".into()]).unwrap());
@@ -625,13 +756,43 @@ mod tests {
     }
 
     #[test]
-    fn case_insensitive_find_maps_back_to_original_text() {
+    fn finds_every_match_case_insensitively() {
         // "İ" lowercases to two chars, so offsets in a lowercased copy would be wrong.
-        let text = "İstanbul and Ünïcode Straße";
-        let (pos, len) = find_ci(text, "straße").unwrap();
-        assert_eq!(&text[pos..pos + len], "Straße");
-        let (pos, len) = find_ci(text, "ünïcode").unwrap();
-        assert_eq!(&text[pos..pos + len], "Ünïcode");
-        assert!(find_ci(text, "missing").is_none());
+        let text = "İstanbul and Ünïcode Straße. straße again; STRASSE is different.";
+        let w = |q: &str| q.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>();
+        let found = find_all_ci(text, &w("straße"));
+        assert_eq!(found.len(), 2);
+        assert_eq!(&text[found[0].0..found[0].1], "Straße");
+        let (a, b) = find_all_ci(text, &w("ünïcode"))[0];
+        assert_eq!(&text[a..b], "Ünïcode");
+        assert!(find_all_ci(text, &w("missing")).is_empty());
+    }
+
+    #[test]
+    fn highlights_persist_across_connections() {
+        let path = std::env::temp_dir().join(format!("anagnost-hl-{}.db", uuid::Uuid::new_v4()));
+        {
+            let mut c = open(&path).unwrap();
+            ingest(&mut c, "d", "/x.pdf", "Doc", &["one".into(), "two".into()], &[]).unwrap();
+            let h = add_highlight(&c, "d", 2, &[[0.1, 0.2, 0.5, 0.02]], "some text", "yellow", "").unwrap();
+            update_highlight(&c, "d", h.id, Some("blue"), Some("why does this hold?")).unwrap();
+            add_highlight(&c, "d", 1, &[[0.0, 0.0, 0.1, 0.1]], "gone", "pink", "").unwrap();
+            let gone = highlights(&c, "d").unwrap().into_iter().find(|x| x.text == "gone").unwrap();
+            delete_highlight(&c, "d", gone.id).unwrap();
+        }
+        // A fresh connection, as after restarting the app.
+        let c = open(&path).unwrap();
+        let hs = highlights(&c, "d").unwrap();
+        assert_eq!(hs.len(), 1);
+        assert_eq!((hs[0].page, hs[0].color.as_str(), hs[0].note.as_str()), (2, "blue", "why does this hold?"));
+        assert_eq!(hs[0].rects, vec![[0.1, 0.2, 0.5, 0.02]]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn multi_word_queries_match_across_line_breaks() {
+        let text = "a hash\nfunction maps keys; a hash  function again";
+        let w: Vec<String> = vec!["hash".into(), "function".into()];
+        assert_eq!(find_all_ci(text, &w).len(), 2);
     }
 }

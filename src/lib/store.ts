@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toastManager } from "@/components/ui/toast";
-import { api, providerProblem, type ChatMsg, type Doc, type Note, type OcrStatus, type Section, type Settings, type TextStatus, type UpdateCheck, type UpdateStatus, type Usage, dollars, modelName, tokens, usageTotal } from "./api";
+import { api, providerProblem, type ChatMsg, type Doc, type Highlight, type HighlightColor, type Note, type OcrStatus, type Section, type Settings, type TextStatus, type UpdateCheck, type UpdateStatus, type Usage, dollars, modelName, tokens, usageTotal } from "./api";
 import { extractOutline, extractText, loadPdf, pageImage, pdfTitle, type PDFDocumentProxy } from "./pdf";
 import { load, save } from "./persist";
 import { perf } from "./perf";
@@ -21,6 +21,12 @@ interface State {
   doc: Doc | null;
   sections: Section[];
   notes: Note[];
+  highlights: Highlight[];
+  /** The highlight whose note editor is open. */
+  editingHighlight: number | null;
+  /** What the Search view is looking for, so the viewer can mark it; `current` is the match
+   *  the reader is on (its page and its index on that page). */
+  search: { query: string; current: { page: number; index: number } | null; seq: number };
   recent: Doc[];
   textStatus: TextStatus;
   settings: Settings | null;
@@ -59,6 +65,12 @@ interface Actions {
   openPath(path: string, quiet?: boolean): Promise<void>;
   refreshMap(): Promise<void>;
   refreshNotes(): Promise<void>;
+  refreshHighlights(): Promise<void>;
+  addHighlight(page: number, rects: Highlight["rects"], text: string, color: HighlightColor, withNote?: boolean): Promise<void>;
+  updateHighlight(id: number, change: { color?: HighlightColor; note?: string }): Promise<void>;
+  deleteHighlight(id: number): Promise<void>;
+  editHighlight(id: number | null): void;
+  setSearch(query: string, current?: { page: number; index: number } | null): void;
   refreshTextStatus(): Promise<void>;
   refreshRecent(): Promise<void>;
   loadSettings(): Promise<void>;
@@ -134,6 +146,9 @@ export const useApp = create<State & Actions>()((set, get) => ({
   settingsFocus: null,
   paletteOpen: false,
   searchFocusSeq: 0,
+  highlights: [],
+  editingHighlight: null,
+  search: { query: "", current: null, seq: 0 },
   chatFocusSeq: 0,
   chat: [],
   streaming: null,
@@ -178,6 +193,9 @@ export const useApp = create<State & Actions>()((set, get) => ({
         doc,
         sections: [],
         notes: [],
+        highlights: [],
+        editingHighlight: null,
+        search: { query: "", current: null, seq: 0 },
         chat: [],
         chatError: "",
         streaming: null,
@@ -187,7 +205,7 @@ export const useApp = create<State & Actions>()((set, get) => ({
       });
       get().goToPage(doc.last_page || 1, false);
       save("lastPath", path);
-      await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshTextStatus(), get().refreshRecent()]);
+      await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus(), get().refreshRecent()]);
       set({ task: null });
     } catch (e) {
       set({ task: null });
@@ -210,6 +228,36 @@ export const useApp = create<State & Actions>()((set, get) => ({
     set({ doc: d ?? doc, sections, expanded });
   },
 
+  async refreshHighlights() {
+    const doc = get().doc;
+    if (!doc) return set({ highlights: [] });
+    const list = await api.listHighlights(doc.id);
+    if (get().doc?.id === doc.id) set({ highlights: list });
+  },
+  async addHighlight(page, rects, text, color, withNote = false) {
+    const doc = get().doc;
+    if (!doc || rects.length === 0) return;
+    const h = await api.addHighlight({ docId: doc.id, page, rects, text, color, note: "" });
+    set((s) => ({ highlights: [...s.highlights, h].sort((a, b) => a.page - b.page || a.id - b.id), editingHighlight: withNote ? h.id : null }));
+  },
+  async updateHighlight(id, change) {
+    const doc = get().doc;
+    if (!doc) return;
+    set((s) => ({ highlights: s.highlights.map((h) => (h.id === id ? { ...h, ...change } : h)) }));
+    await api.updateHighlight(doc.id, id, change);
+  },
+  async deleteHighlight(id) {
+    const doc = get().doc;
+    if (!doc) return;
+    set((s) => ({ highlights: s.highlights.filter((h) => h.id !== id), editingHighlight: s.editingHighlight === id ? null : s.editingHighlight }));
+    await api.deleteHighlight(doc.id, id);
+  },
+  editHighlight(id) {
+    set({ editingHighlight: id });
+  },
+  setSearch(query, current = null) {
+    set((s) => ({ search: { query, current, seq: s.search.seq + 1 } }));
+  },
   async refreshNotes() {
     const doc = get().doc;
     if (doc) set({ notes: await api.listNotes(doc.id) });
