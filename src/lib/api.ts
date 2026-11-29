@@ -57,7 +57,26 @@ export interface Settings {
 }
 export interface SearchHit {
   page: number;
+  /** Which match on its page this is, from 0, in reading order. */
+  index: number;
   snippet: string;
+}
+export interface SearchResults {
+  hits: SearchHit[];
+  total: number;
+  pages: number;
+}
+export type HighlightColor = "yellow" | "green" | "blue" | "pink";
+export const HIGHLIGHT_COLORS: HighlightColor[] = ["yellow", "green", "blue", "pink"];
+export interface Highlight {
+  id: number;
+  page: number;
+  /** [x, y, w, h] as fractions of the page's width and height. */
+  rects: [number, number, number, number][];
+  text: string;
+  color: HighlightColor;
+  note: string;
+  created_at: number;
 }
 export interface TextStatus {
   missing: number[];
@@ -143,7 +162,13 @@ export const api = {
   getSections: (docId: string) => invoke<Section[]>("get_sections", { docId }),
   setStudied: (docId: string, sectionId: number, studied: boolean) => invoke("set_studied", { docId, sectionId, studied }),
   setView: (docId: string | null, page: number, selection: string | null) => invoke("set_view", { docId, page, selection }),
-  search: (docId: string, query: string) => invoke<SearchHit[]>("search", { docId, query }),
+  search: (docId: string, query: string) => invoke<SearchResults>("search", { docId, query }),
+  listHighlights: (docId: string) => invoke<Highlight[]>("list_highlights", { docId }),
+  addHighlight: (a: { docId: string; page: number; rects: Highlight["rects"]; text: string; color: HighlightColor; note: string }) =>
+    invoke<Highlight>("add_highlight", a),
+  updateHighlight: (docId: string, id: number, change: { color?: HighlightColor; note?: string }) =>
+    invoke("update_highlight", { docId, id, color: change.color ?? null, note: change.note ?? null }),
+  deleteHighlight: (docId: string, id: number) => invoke("delete_highlight", { docId, id }),
   textStatus: (docId: string) => invoke<TextStatus>("text_status", { docId }),
   ocrInfo: () => invoke<OcrInfo>("ocr_info"),
   ocrPage: (docId: string, page: number, image: string) => invoke<string>("ocr_page", { docId, page, image }),

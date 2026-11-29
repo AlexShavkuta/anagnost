@@ -158,6 +158,11 @@ fn tools() -> Value {
             "description": "All notes on the open document, newest first.",
             "inputSchema": obj(json!({}), &[]),
         },
+        {
+            "name": "list_highlights",
+            "description": "Passages the user highlighted in the open document, in page order, with their color and any note they wrote. Use them to see what the user found important or confusing.",
+            "inputSchema": obj(json!({}), &[]),
+        },
     ])
 }
 
@@ -233,8 +238,14 @@ fn call_tool(state: &AppState, name: &str, args: &Value) -> Result<String> {
         }
         "search" => {
             let q = str_arg(args, "query")?;
-            let hits = state.with_db(|c| db::search(c, &doc_id, q))?;
-            Ok(if hits.is_empty() { format!("No matches for \"{q}\".") } else { pretty(json!(hits)) })
+            let r = state.with_db(|c| db::search(c, &doc_id, q))?;
+            Ok(if r.total == 0 {
+                format!("No matches for \"{q}\".")
+            } else {
+                // Keep the reply small for the agent: the first 100 matches, with the totals.
+                let hits: Vec<_> = r.hits.iter().take(100).collect();
+                pretty(json!({"total": r.total, "pages": r.pages, "hits": hits}))
+            })
         }
         "go_to_page" => {
             let page = int(args, "page")?;
@@ -274,6 +285,11 @@ fn call_tool(state: &AppState, name: &str, args: &Value) -> Result<String> {
             Ok(format!("Note {id} added."))
         }
         "list_notes" => Ok(pretty(json!(state.with_db(|c| db::notes(c, &doc_id))?))),
+        "list_highlights" => {
+            let hs = state.with_db(|c| db::highlights(c, &doc_id))?;
+            let hs: Vec<Value> = hs.iter().map(|h| json!({"page": h.page, "text": h.text, "color": h.color, "note": h.note})).collect();
+            Ok(pretty(json!(hs)))
+        }
         _ => Err(anyhow!("unknown tool: {name}")),
     }
 }

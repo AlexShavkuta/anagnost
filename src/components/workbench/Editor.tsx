@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronRight, ChevronUp, FileText, FolderOpen, ZoomIn, ZoomOut } from "lucide-react";
+import { HighlightEditor, SelectionToolbar } from "./Annotations";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -149,6 +150,9 @@ function Breadcrumbs() {
 function Viewer() {
   const pdf = useApp((s) => s.pdf);
   const scrollTo = useApp((s) => s.scrollTo);
+  const highlights = useApp((s) => s.highlights);
+  const editing = useApp((s) => s.editingHighlight);
+  const search = useApp((s) => s.search);
   const scale = useZoom((s) => s.scale);
   const fit = useZoom((s) => s.fit);
   const root = useRef<HTMLDivElement>(null);
@@ -207,6 +211,16 @@ function Viewer() {
     renderer.current?.show(scrollTo.page);
   }, [scrollTo?.seq, laidOut]);
 
+  // Saved highlights, drawn on every page that has been drawn (and later pages as they draw).
+  useEffect(() => {
+    if (laidOut) renderer.current?.setHighlights(highlights, editing);
+  }, [highlights, editing, laidOut]);
+
+  // Search matches: marked on every page whose text exists; the current one scrolled into view.
+  useEffect(() => {
+    if (laidOut) renderer.current?.setSearch(search.query, search.current, true);
+  }, [search.seq, laidOut]);
+
   // Track the page in view and the text selected in the PDF.
   useEffect(() => {
     const el = root.current!;
@@ -243,6 +257,8 @@ function Viewer() {
   return (
     <div ref={root} className="relative min-h-0 flex-1 overflow-auto bg-viewer">
       <div ref={pages} className="pdfViewer" />
+      <SelectionToolbar renderer={renderer} root={root} />
+      <HighlightEditor renderer={renderer} root={root} />
     </div>
   );
 }

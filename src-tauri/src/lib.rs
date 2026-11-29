@@ -104,12 +104,8 @@ fn set_view(state: S, doc_id: Option<String>, page: i64, selection: Option<Strin
 }
 
 #[tauri::command]
-fn search(state: S, doc_id: String, query: String) -> CmdResult<Vec<db::SearchHit>> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(vec![]);
-    }
-    state.with_db(|c| db::search(c, &doc_id, &query.to_lowercase())).map_err(err)
+fn search(state: S, doc_id: String, query: String) -> CmdResult<db::SearchResults> {
+    state.with_db(|c| db::search(c, &doc_id, &query)).map_err(err)
 }
 
 // ---------- OCR ----------
@@ -304,6 +300,26 @@ fn list_notes(state: S, doc_id: String) -> CmdResult<Vec<db::Note>> {
 }
 
 #[tauri::command]
+fn list_highlights(state: S, doc_id: String) -> CmdResult<Vec<db::Highlight>> {
+    state.with_db(|c| db::highlights(c, &doc_id)).map_err(err)
+}
+
+#[tauri::command]
+fn add_highlight(state: S, doc_id: String, page: i64, rects: Vec<[f64; 4]>, text: String, color: String, note: String) -> CmdResult<db::Highlight> {
+    state.with_db(|c| db::add_highlight(c, &doc_id, page, &rects, &text, &color, &note)).map_err(err)
+}
+
+#[tauri::command]
+fn update_highlight(state: S, doc_id: String, id: i64, color: Option<String>, note: Option<String>) -> CmdResult<()> {
+    state.with_db(|c| db::update_highlight(c, &doc_id, id, color.as_deref(), note.as_deref())).map_err(err)
+}
+
+#[tauri::command]
+fn delete_highlight(state: S, doc_id: String, id: i64) -> CmdResult<()> {
+    state.with_db(|c| db::delete_highlight(c, &doc_id, id)).map_err(err)
+}
+
+#[tauri::command]
 fn delete_note(state: S, doc_id: String, id: i64) -> CmdResult<()> {
     state.with_db(|c| db::delete_note(c, &doc_id, id)).map_err(err)
 }
@@ -478,6 +494,10 @@ pub fn run() {
             add_note,
             list_notes,
             delete_note,
+            list_highlights,
+            add_highlight,
+            update_highlight,
+            delete_highlight,
             search,
             text_status,
             ocr_info,
