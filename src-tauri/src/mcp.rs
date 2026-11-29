@@ -163,6 +163,11 @@ fn tools() -> Value {
             "description": "Passages the user highlighted in the open document, in page order, with their color and any note they wrote. Use them to see what the user found important or confusing.",
             "inputSchema": obj(json!({}), &[]),
         },
+        {
+            "name": "list_marks",
+            "description": "What the user drew and wrote by hand on the pages of the open document, in page order: handwritten text, and shapes (rect, ellipse, line, arrow, freehand ink) with their position as fractions of the page (0,0 is the top left). Use it to see what the user circled, pointed at or wrote in the margins.",
+            "inputSchema": obj(json!({}), &[]),
+        },
     ])
 }
 
@@ -289,6 +294,31 @@ fn call_tool(state: &AppState, name: &str, args: &Value) -> Result<String> {
             let hs = state.with_db(|c| db::highlights(c, &doc_id))?;
             let hs: Vec<Value> = hs.iter().map(|h| json!({"page": h.page, "text": h.text, "color": h.color, "note": h.note})).collect();
             Ok(pretty(json!(hs)))
+        }
+        "list_marks" => {
+            let ms = state.with_db(|c| db::marks(c, &doc_id))?;
+            let ms: Vec<Value> = ms
+                .iter()
+                .map(|m| {
+                    let mut v = json!({"page": m.page, "kind": m.kind, "color": m.color});
+                    if m.kind == "text" {
+                        v["text"] = m.data["text"].clone();
+                    }
+                    // The bounding box is enough to tell what a shape covers; freehand point lists are long.
+                    let pts: Vec<(f64, f64)> = m.data["points"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect())
+                        .unwrap_or_default();
+                    if !pts.is_empty() {
+                        let r = |x: f64| (x * 1000.0).round() / 1000.0;
+                        let (x0, y0) = pts.iter().fold((1.0f64, 1.0f64), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+                        let (x1, y1) = pts.iter().fold((0.0f64, 0.0f64), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+                        v["box"] = json!([r(x0), r(y0), r(x1), r(y1)]);
+                    }
+                    v
+                })
+                .collect();
+            Ok(pretty(json!(ms)))
         }
         _ => Err(anyhow!("unknown tool: {name}")),
     }

@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { ask, message, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toastManager } from "@/components/ui/toast";
-import { api, providerProblem, type ChatMsg, type Doc, type Highlight, type HighlightColor, type Note, type OcrStatus, type Section, type Settings, type TextStatus, type UpdateCheck, type UpdateStatus, type Usage, dollars, modelName, tokens, usageTotal } from "./api";
+import { api, providerProblem, type ChatMsg, type Doc, type Highlight, type HighlightColor, type InkColor, type InkSize, type Mark, type MarkData, type MarkKind, type ShapeKind, type Note, type OcrStatus, type Section, type Settings, type TextStatus, type UpdateCheck, type UpdateStatus, type Usage, dollars, modelName, tokens, usageTotal } from "./api";
 import { extractOutline, extractText, loadPdf, pageImage, pdfTitle, releasePdf, type PDFDocumentProxy } from "./pdf";
 import { load, save } from "./persist";
 import { perf } from "./perf";
@@ -27,7 +27,7 @@ export interface Tab {
 
 /** The parts of the state that belong to one tab. */
 const TAB_KEYS = [
-  "pdf", "doc", "sections", "notes", "highlights", "editingHighlight", "search", "textStatus",
+  "pdf", "doc", "sections", "notes", "highlights", "editingHighlight", "marks", "selectedMark", "textDraft", "search", "textStatus",
   "currentPage", "selection", "chat", "streaming", "chatError", "expanded",
 ] as const;
 type TabState = Pick<State, (typeof TAB_KEYS)[number]>;
@@ -42,6 +42,16 @@ interface State {
   highlights: Highlight[];
   /** The highlight whose note editor is open. */
   editingHighlight: number | null;
+  marks: Mark[];
+  /** The mark picked with the select tool: outlined, recolored by the bar, deleted by ⌫. */
+  selectedMark: number | null;
+  /** Handwritten text being typed: a new one (id null) or an existing mark being edited. */
+  textDraft: TextDraft | null;
+  /** The action bar's tool, and the shape the shape tool draws. Not per tab. */
+  tool: Tool;
+  shape: ShapeKind;
+  inkColor: InkColor;
+  inkSize: InkSize;
   /** What the Search view is looking for, so the viewer can mark it; `current` is the match
    *  the reader is on (its page and its index on that page). */
   search: { query: string; current: { page: number; index: number } | null; seq: number };
@@ -95,6 +105,21 @@ interface Actions {
   updateHighlight(id: number, change: { color?: HighlightColor; note?: string }): Promise<void>;
   deleteHighlight(id: number): Promise<void>;
   editHighlight(id: number | null): void;
+  refreshMarks(): Promise<void>;
+  setTool(tool: Tool): void;
+  setInkColor(color: InkColor): void;
+  setInkSize(size: InkSize): void;
+  addMark(page: number, kind: MarkKind, data: MarkData): Promise<void>;
+  /** Change a mark; `record: false` for changes undo shouldn't see (its own undo, for one). */
+  updateMark(id: number, change: { color?: InkColor; data?: MarkData }, record?: boolean): Promise<void>;
+  deleteMark(id: number): Promise<void>;
+  selectMark(id: number | null): void;
+  /** Start typing handwritten text: at a point on a page, or into an existing text mark. */
+  startText(at: { page: number; point: [number, number] } | { id: number }): void;
+  /** Save the text being typed (removing the mark if it's now empty) and close the editor. */
+  commitText(text: string): Promise<void>;
+  /** Undo the last mark added, changed or deleted in this document. */
+  undoMark(): Promise<void>;
   setSearch(query: string, current?: { page: number; index: number } | null): void;
   refreshTextStatus(): Promise<void>;
   refreshRecent(): Promise<void>;
@@ -148,9 +173,31 @@ export function ancestors(sections: Section[], s: Section | null): Section[] {
   return out;
 }
 
+export type Tool = "select" | "pen" | ShapeKind | "text";
+export interface TextDraft {
+  id: number | null;
+  page: number;
+  point: [number, number];
+  text: string;
+  color: InkColor;
+  size: InkSize;
+}
+
+/** Undo history of marks, per document (shared by the tabs that show it). */
+type MarkOp = { op: "add"; mark: Mark } | { op: "delete"; mark: Mark } | { op: "update"; id: number; before: { color: InkColor; data: MarkData } };
+const markHistory = new Map<string, MarkOp[]>();
+function remember(docId: string, op: MarkOp) {
+  const list = markHistory.get(docId) ?? [];
+  list.push(op);
+  if (list.length > 200) list.shift();
+  markHistory.set(docId, list);
+}
+export const canUndoMarks = (docId: string) => (markHistory.get(docId)?.length ?? 0) > 0;
+const byPage = (a: Mark, b: Mark) => a.page - b.page || a.id - b.id;
+
 function emptyTab(): TabState {
   return {
-    pdf: null, doc: null, sections: [], notes: [], highlights: [], editingHighlight: null,
+    pdf: null, doc: null, sections: [], notes: [], highlights: [], editingHighlight: null, marks: [], selectedMark: null, textDraft: null,
     search: { query: "", current: null, seq: ++searchSeq }, textStatus: { missing: [], recognized: [] },
     currentPage: 1, selection: "", chat: [], streaming: null, chatError: "", expanded: new Set(),
   };
@@ -218,7 +265,7 @@ export const useApp = create<State & Actions>()((set, get) => {
       patchTab(id, { ...emptyTab(), pdf, doc, currentPage: start, chat: tabState(id).chat });
       if (id === get().activeTab) {
         get().goToPage(start, false);
-        await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus()]);
+        await Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshMarks(), get().refreshTextStatus()]);
         set({ task: null });
         reportView();
       }
@@ -260,6 +307,13 @@ export const useApp = create<State & Actions>()((set, get) => {
   searchFocusSeq: 0,
   highlights: [],
   editingHighlight: null,
+  marks: [],
+  selectedMark: null,
+  textDraft: null,
+  tool: "select",
+  shape: load("shape", "rect" as ShapeKind),
+  inkColor: load("inkColor", "red" as InkColor),
+  inkSize: load("inkSize", "m" as InkSize),
   search: { query: "", current: null, seq: 0 },
   chatFocusSeq: 0,
   chat: [],
@@ -318,7 +372,7 @@ export const useApp = create<State & Actions>()((set, get) => {
     const id = ++tabSeq;
     const st = tabState(activeTab);
     // Same PDF and map, its own reading position and tutor conversation.
-    snapshots.set(id, { ...emptyTab(), pdf, doc, sections: st.sections, notes: st.notes, highlights: st.highlights, textStatus: st.textStatus, currentPage });
+    snapshots.set(id, { ...emptyTab(), pdf, doc, sections: st.sections, notes: st.notes, highlights: st.highlights, marks: st.marks, textStatus: st.textStatus, currentPage });
     set((s2) => {
       const i = s2.tabs.findIndex((t) => t.id === activeTab);
       const tabs = [...s2.tabs];
@@ -368,7 +422,7 @@ export const useApp = create<State & Actions>()((set, get) => {
     if (next.doc) {
       get().goToPage(next.currentPage, false);
       // The map, notes and highlights may have changed from another tab or the agent.
-      void Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshTextStatus()]);
+      void Promise.all([get().refreshMap(), get().refreshNotes(), get().refreshHighlights(), get().refreshMarks(), get().refreshTextStatus()]);
     }
     reportView();
     persistTabs();
@@ -417,6 +471,108 @@ export const useApp = create<State & Actions>()((set, get) => {
   },
   editHighlight(id) {
     set({ editingHighlight: id });
+  },
+
+  async refreshMarks() {
+    const doc = get().doc;
+    if (!doc) return set({ marks: [] });
+    const list = await api.listMarks(doc.id);
+    if (get().doc?.id === doc.id) set((s) => ({ marks: list, selectedMark: list.some((m) => m.id === s.selectedMark) ? s.selectedMark : null }));
+  },
+  setTool(tool) {
+    const shape = tool !== "select" && tool !== "pen" && tool !== "text" ? tool : get().shape;
+    if (shape !== get().shape) save("shape", shape);
+    set({ tool, shape, selectedMark: tool === "select" ? get().selectedMark : null, editingHighlight: null });
+  },
+  setInkColor(color) {
+    save("inkColor", color);
+    set({ inkColor: color });
+    const { selectedMark, textDraft } = get();
+    if (textDraft) set({ textDraft: { ...textDraft, color } });
+    else if (selectedMark !== null) void get().updateMark(selectedMark, { color });
+  },
+  setInkSize(size) {
+    save("inkSize", size);
+    set({ inkSize: size });
+    const { selectedMark, textDraft, marks } = get();
+    const m = marks.find((x) => x.id === selectedMark);
+    if (textDraft) set({ textDraft: { ...textDraft, size } });
+    else if (m) void get().updateMark(m.id, { data: { ...m.data, size } });
+  },
+  async addMark(page, kind, data) {
+    const doc = get().doc;
+    if (!doc) return;
+    const m = await api.addMark({ docId: doc.id, page, kind, color: get().inkColor, data });
+    remember(doc.id, { op: "add", mark: m });
+    if (get().doc?.id === doc.id) set((s) => ({ marks: [...s.marks, m].sort(byPage) }));
+  },
+  async updateMark(id, change, record = true) {
+    const doc = get().doc;
+    const m = get().marks.find((x) => x.id === id);
+    if (!doc || !m) return;
+    if (record) remember(doc.id, { op: "update", id, before: { color: m.color, data: m.data } });
+    set((s) => ({ marks: s.marks.map((x) => (x.id === id ? { ...x, ...change } : x)) }));
+    await api.updateMark(doc.id, id, change);
+  },
+  async deleteMark(id) {
+    const doc = get().doc;
+    const m = get().marks.find((x) => x.id === id);
+    if (!doc || !m) return;
+    remember(doc.id, { op: "delete", mark: m });
+    set((s) => ({ marks: s.marks.filter((x) => x.id !== id), selectedMark: s.selectedMark === id ? null : s.selectedMark }));
+    await api.deleteMark(doc.id, id);
+  },
+  selectMark(id) {
+    const m = get().marks.find((x) => x.id === id);
+    // Picking a mark shows its style in the bar, so the bar always describes what it would change.
+    set(m ? { selectedMark: id, inkColor: m.color, inkSize: m.data.size, editingHighlight: null } : { selectedMark: null });
+  },
+  startText(at) {
+    const { inkColor, inkSize, marks } = get();
+    if ("id" in at) {
+      const m = marks.find((x) => x.id === at.id);
+      if (!m || m.kind !== "text") return;
+      set({ textDraft: { id: m.id, page: m.page, point: m.data.points[0], text: m.data.text ?? "", color: m.color, size: m.data.size }, selectedMark: null });
+    } else set({ textDraft: { id: null, page: at.page, point: at.point, text: "", color: inkColor, size: inkSize }, selectedMark: null });
+  },
+  async commitText(text) {
+    const d = get().textDraft;
+    if (!d) return;
+    set({ textDraft: null });
+    const value = text.replace(/\s+$/, "");
+    const data: MarkData = { points: [d.point], size: d.size, text: value };
+    if (d.id === null) {
+      if (value.trim()) {
+        const doc = get().doc;
+        if (!doc) return;
+        const m = await api.addMark({ docId: doc.id, page: d.page, kind: "text", color: d.color, data });
+        remember(doc.id, { op: "add", mark: m });
+        if (get().doc?.id === doc.id) set((s) => ({ marks: [...s.marks, m].sort(byPage) }));
+      }
+      return;
+    }
+    const m = get().marks.find((x) => x.id === d.id);
+    if (!m) return;
+    if (!value.trim()) return get().deleteMark(m.id);
+    if (value !== m.data.text || d.color !== m.color || d.size !== m.data.size) await get().updateMark(m.id, { color: d.color, data });
+  },
+  async undoMark() {
+    const doc = get().doc;
+    const op = doc && markHistory.get(doc.id)?.pop();
+    if (!doc || !op) return;
+    if (op.op === "add") {
+      set((s) => ({ marks: s.marks.filter((x) => x.id !== op.mark.id), selectedMark: s.selectedMark === op.mark.id ? null : s.selectedMark }));
+      await api.deleteMark(doc.id, op.mark.id);
+    } else if (op.op === "delete") {
+      const { page, kind, color, data } = op.mark;
+      const m = await api.addMark({ docId: doc.id, page, kind, color, data });
+      // Later entries that point at the old id now mean the restored mark.
+      for (const e of markHistory.get(doc.id) ?? []) {
+        if (e.op === "update" && e.id === op.mark.id) e.id = m.id;
+        else if (e.op === "add" && e.mark.id === op.mark.id) e.mark = m;
+      }
+      if (get().doc?.id === doc.id) set((s) => ({ marks: [...s.marks, m].sort(byPage) }));
+    } else await get().updateMark(op.id, op.before, false);
   },
   setSearch(query, current = null) {
     set({ search: { query, current, seq: ++searchSeq } });

@@ -90,6 +90,8 @@ export function SelectionToolbar({ renderer, root }: { renderer: RefObject<PageR
       if (floating(e)) return;
       // A plain click on highlighted text opens that highlight.
       if (!window.getSelection()?.isCollapsed) return;
+      // Marks drawn over the text come first; drawing tools don't open highlights.
+      if (useApp.getState().tool !== "select" || renderer.current?.markAt(e.clientX, e.clientY)) return;
       const h = renderer.current?.highlightAt(e.clientX, e.clientY);
       if (h) editHighlight(h.id);
     };

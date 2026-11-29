@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "pdfjs-dist/web/pdf_viewer.css";
+/* Caveat: handwriting for text written on the page, so it never reads as the PDF's own text. */
+@import "@fontsource-variable/caveat";
 
 /* Dark mode follows the system: main.tsx toggles .dark on <html>. */
 @custom-variant dark (&:is(.dark *));
@@ -42,6 +44,12 @@
   --hl-green: oklch(0.93 0.06 150 / 0.75);
   --hl-blue: oklch(0.92 0.045 235 / 0.8);
   --hl-pink: oklch(0.92 0.05 0 / 0.75);
+  /* Ink for marks drawn on the page: pen colors, saturated enough to stand apart from black
+     print, dark enough to read on white. Like highlights, one set for both themes. */
+  --ink-graphite: oklch(0.32 0.012 260);
+  --ink-red: oklch(0.56 0.2 27);
+  --ink-blue: oklch(0.5 0.17 258);
+  --ink-green: oklch(0.52 0.13 152);
   --search-match: oklch(0.85 0.16 80 / 0.55);
   --search-current: oklch(0.72 0.17 50 / 0.65);
   --border: oklch(0.91 0 0);
@@ -149,7 +157,8 @@
 }
 
 /* ---------- PDF pages (pdf.js) ---------- */
-.pdfViewer { padding: 20px 16px 40px; }
+/* The bottom padding keeps the last page clear of the floating action bar. */
+.pdfViewer { padding: 20px 16px 96px; }
 .pdfViewer .page {
   position: relative; margin: 0 auto 16px; background: #fff;
   border: none; box-sizing: content-box;
@@ -170,6 +179,21 @@
 .pdfViewer .hlLayer > div[data-active] { outline: 1.5px solid var(--primary); outline-offset: 1px; }
 /* A small mark at the end of a highlight that has a note. */
 .pdfViewer .hlLayer > i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); transform: translate(-2px, -3px); }
+
+/* Marks: drawn over the text layer, but they never take the pointer; the viewer hit-tests them. */
+.pdfViewer .markLayer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; overflow: visible; }
+.pdfViewer .markLayer g > :not(text) { stroke: currentColor; }
+.pdfViewer .markLayer text { fill: currentColor; white-space: pre; }
+.pdfViewer .markLayer g[data-color="graphite"] { color: var(--ink-graphite); }
+.pdfViewer .markLayer g[data-color="red"] { color: var(--ink-red); }
+.pdfViewer .markLayer g[data-color="blue"] { color: var(--ink-blue); }
+.pdfViewer .markLayer g[data-color="green"] { color: var(--ink-green); }
+.pdfViewer .markLayer .markSelection { fill: none; stroke: var(--primary); stroke-width: 1.25; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+/* Drawing tools take the page: no text selection under them. */
+[data-tool]:not([data-tool="select"]) .textLayer { pointer-events: none; }
+[data-tool]:not([data-tool="select"]) .page { cursor: crosshair; }
+[data-tool="text"] .page { cursor: text; }
+[data-tool="select"][data-over-mark] .page { cursor: move; }
 
 /* Search matches (CSS Custom Highlight API: no DOM changes to the text layer). */
 ::highlight(search) { background-color: var(--search-match); color: transparent; }

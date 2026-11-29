@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, ChevronUp, FileText, FolderOpen, Plus, X, ZoomIn, ZoomOut } from "lucide-react";
 import { HighlightEditor, SelectionToolbar } from "./Annotations";
+import { ActionBar, Markup } from "./Markup";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -212,6 +213,11 @@ function Viewer() {
   const highlights = useApp((s) => s.highlights);
   const editing = useApp((s) => s.editingHighlight);
   const search = useApp((s) => s.search);
+  const marks = useApp((s) => s.marks);
+  const selectedMark = useApp((s) => s.selectedMark);
+  const editingText = useApp((s) => s.textDraft?.id ?? null);
+  const tool = useApp((s) => s.tool);
+  const [fontReady, setFontReady] = useState(0);
   const scale = useZoom((s) => s.scale);
   const fit = useZoom((s) => s.fit);
   const root = useRef<HTMLDivElement>(null);
@@ -276,6 +282,16 @@ function Viewer() {
     if (laidOut) renderer.current?.setHighlights(highlights, editing);
   }, [highlights, editing, laidOut]);
 
+  // Handwritten text is measured as drawn: draw it again once the handwriting font has loaded.
+  useEffect(() => {
+    document.fonts.load(`24px "Caveat Variable"`).then(() => setFontReady((n) => n + 1), () => {});
+  }, []);
+
+  // Marks drawn on the pages; text being edited is hidden under its editor.
+  useEffect(() => {
+    if (laidOut) renderer.current?.setMarks(marks, selectedMark, editingText);
+  }, [marks, selectedMark, editingText, laidOut, fontReady]);
+
   // Search matches: marked on every page whose text exists; the current one scrolled into view.
   useEffect(() => {
     if (laidOut) renderer.current?.setSearch(search.query, search.current, true);
@@ -315,10 +331,11 @@ function Viewer() {
   }, []);
 
   return (
-    <div ref={root} className="relative min-h-0 flex-1 overflow-auto bg-viewer">
+    <div ref={root} data-tool={tool} className="relative min-h-0 flex-1 overflow-auto bg-viewer">
       <div ref={pages} className="pdfViewer" />
       <SelectionToolbar renderer={renderer} root={root} />
       <HighlightEditor renderer={renderer} root={root} />
+      <Markup renderer={renderer} root={root} />
     </div>
   );
 }
@@ -376,10 +393,11 @@ function Welcome() {
 export function Editor() {
   const doc = useApp((s) => s.doc);
   return (
-    <main className="relative flex h-full min-w-0 flex-col bg-background">
+    <main className="@container/editor relative flex h-full min-w-0 flex-col bg-background">
       <EditorHeader />
       {doc && <Breadcrumbs />}
       <Viewer />
+      {doc && <ActionBar />}
       {!doc && <Welcome />}
     </main>
   );
