@@ -84,6 +84,22 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS highlights_doc ON highlights(doc_id, page);
         "#,
     )?;
+    // v4: marks drawn on the page (shapes, freehand ink, handwritten text). `data` is JSON owned
+    // by the frontend: points as fractions of the page, stroke width, text and its size.
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS marks (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id      TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            page        INTEGER NOT NULL,
+            kind        TEXT NOT NULL,
+            color       TEXT NOT NULL,
+            data        TEXT NOT NULL,
+            created_at  INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS marks_doc ON marks(doc_id, page);
+        "#,
+    )?;
     Ok(conn)
 }
 
@@ -537,6 +553,58 @@ pub fn delete_highlight(conn: &Connection, doc_id: &str, id: i64) -> Result<()> 
     Ok(())
 }
 
+// ---------- marks ----------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Mark {
+    pub id: i64,
+    pub page: i64,
+    pub kind: String,
+    pub color: String,
+    pub data: serde_json::Value,
+    pub created_at: i64,
+}
+
+pub fn marks(conn: &Connection, doc_id: &str) -> Result<Vec<Mark>> {
+    let mut st = conn.prepare("SELECT id, page, kind, color, data, created_at FROM marks WHERE doc_id = ?1 ORDER BY page, id")?;
+    let rows = st.query_map([doc_id], |r| {
+        let data: String = r.get(4)?;
+        Ok(Mark {
+            id: r.get(0)?,
+            page: r.get(1)?,
+            kind: r.get(2)?,
+            color: r.get(3)?,
+            data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            created_at: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn add_mark(conn: &Connection, doc_id: &str, page: i64, kind: &str, color: &str, data: &serde_json::Value) -> Result<Mark> {
+    let created_at = now();
+    conn.execute(
+        "INSERT INTO marks(doc_id, page, kind, color, data, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![doc_id, page, kind, color, data.to_string(), created_at],
+    )?;
+    Ok(Mark { id: conn.last_insert_rowid(), page, kind: kind.into(), color: color.into(), data: data.clone(), created_at })
+}
+
+pub fn update_mark(conn: &Connection, doc_id: &str, id: i64, color: Option<&str>, data: Option<&serde_json::Value>) -> Result<()> {
+    if let Some(c) = color {
+        conn.execute("UPDATE marks SET color = ?3 WHERE doc_id = ?1 AND id = ?2", params![doc_id, id, c])?;
+    }
+    if let Some(d) = data {
+        conn.execute("UPDATE marks SET data = ?3 WHERE doc_id = ?1 AND id = ?2", params![doc_id, id, d.to_string()])?;
+    }
+    Ok(())
+}
+
+pub fn delete_mark(conn: &Connection, doc_id: &str, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM marks WHERE doc_id = ?1 AND id = ?2", params![doc_id, id])?;
+    Ok(())
+}
+
 // ---------- sections ----------
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -786,6 +854,25 @@ mod tests {
         assert_eq!(hs.len(), 1);
         assert_eq!((hs[0].page, hs[0].color.as_str(), hs[0].note.as_str()), (2, "blue", "why does this hold?"));
         assert_eq!(hs[0].rects, vec![[0.1, 0.2, 0.5, 0.02]]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn marks_persist_across_connections() {
+        let path = std::env::temp_dir().join(format!("anagnost-mk-{}.db", uuid::Uuid::new_v4()));
+        {
+            let mut c = open(&path).unwrap();
+            ingest(&mut c, "d", "/x.pdf", "Doc", &["one".into()], &[]).unwrap();
+            let m = add_mark(&c, "d", 1, "rect", "red", &serde_json::json!({"points": [[0.1, 0.1], [0.3, 0.2]], "width": 2})).unwrap();
+            update_mark(&c, "d", m.id, Some("blue"), Some(&serde_json::json!({"points": [[0.2, 0.2], [0.4, 0.3]], "width": 2}))).unwrap();
+            let t = add_mark(&c, "d", 1, "text", "graphite", &serde_json::json!({"points": [[0.5, 0.5]], "text": "gone"})).unwrap();
+            delete_mark(&c, "d", t.id).unwrap();
+        }
+        let c = open(&path).unwrap();
+        let ms = marks(&c, "d").unwrap();
+        assert_eq!(ms.len(), 1);
+        assert_eq!((ms[0].kind.as_str(), ms[0].color.as_str()), ("rect", "blue"));
+        assert_eq!(ms[0].data["points"][0][0], 0.2);
         let _ = std::fs::remove_file(path);
     }
 

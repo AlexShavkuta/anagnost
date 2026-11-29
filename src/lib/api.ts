@@ -78,6 +78,29 @@ export interface Highlight {
   note: string;
   created_at: number;
 }
+/** Marks drawn on a page with the action bar's tools. */
+export type MarkKind = "pen" | "rect" | "ellipse" | "line" | "arrow" | "text";
+export type ShapeKind = "rect" | "ellipse" | "line" | "arrow";
+export const SHAPE_KINDS: ShapeKind[] = ["rect", "ellipse", "line", "arrow"];
+export type InkColor = "graphite" | "red" | "blue" | "green";
+export const INK_COLORS: InkColor[] = ["graphite", "red", "blue", "green"];
+export type InkSize = "s" | "m" | "l";
+export const INK_SIZES: InkSize[] = ["s", "m", "l"];
+export interface MarkData {
+  /** [x, y] as fractions of the page's width and height. Shapes: start and end of the drag;
+   *  pen: the stroke; text: its top-left corner. */
+  points: [number, number][];
+  size: InkSize;
+  text?: string;
+}
+export interface Mark {
+  id: number;
+  page: number;
+  kind: MarkKind;
+  color: InkColor;
+  data: MarkData;
+  created_at: number;
+}
 export interface TextStatus {
   missing: number[];
   recognized: number[];
@@ -169,6 +192,11 @@ export const api = {
   updateHighlight: (docId: string, id: number, change: { color?: HighlightColor; note?: string }) =>
     invoke("update_highlight", { docId, id, color: change.color ?? null, note: change.note ?? null }),
   deleteHighlight: (docId: string, id: number) => invoke("delete_highlight", { docId, id }),
+  listMarks: (docId: string) => invoke<Mark[]>("list_marks", { docId }),
+  addMark: (a: { docId: string; page: number; kind: MarkKind; color: InkColor; data: MarkData }) => invoke<Mark>("add_mark", a),
+  updateMark: (docId: string, id: number, change: { color?: InkColor; data?: MarkData }) =>
+    invoke("update_mark", { docId, id, color: change.color ?? null, data: change.data ?? null }),
+  deleteMark: (docId: string, id: number) => invoke("delete_mark", { docId, id }),
   textStatus: (docId: string) => invoke<TextStatus>("text_status", { docId }),
   ocrInfo: () => invoke<OcrInfo>("ocr_info"),
   ocrPage: (docId: string, page: number, image: string) => invoke<string>("ocr_page", { docId, page, image }),

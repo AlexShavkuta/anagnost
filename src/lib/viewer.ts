@@ -5,11 +5,21 @@
 // comes near the viewport (or every page you click through quickly) makes them all compete,
 // so the page you want waits behind ones you've already left, and the UI stutters.
 
-import type { Highlight } from "./api";
+import type { Highlight, InkSize, Mark } from "./api";
 import { perf } from "./perf";
 import { pdfjs, type PDFDocumentProxy } from "./pdf";
 
 type State = { scale: number; canvas: boolean; text: boolean };
+/** A mark as drawn: a saved one, or one being drawn or moved (with the id of the mark it replaces). */
+export type DraftMark = Pick<Mark, "page" | "kind" | "color" | "data"> & { id?: number };
+
+/** Marks are drawn in page units: the page is 1000 wide, so strokes and text scale with zoom. */
+const UNITS = 1000;
+export const STROKE: Record<InkSize, number> = { s: 1.6, m: 2.6, l: 4.2 };
+export const TEXT_SIZE: Record<InkSize, number> = { s: 18, m: 24, l: 32 };
+export const TEXT_LINE = 1.15;
+export const HAND_FONT = "'Caveat Variable', 'Bradley Hand', cursive";
+const SVG = "http://www.w3.org/2000/svg";
 
 /** How far outside the viewport pages are drawn ahead, and how far before they're freed. */
 const NEAR_MARGIN = "1000px 0px";
@@ -42,6 +52,12 @@ export class PageRenderer {
   private searchCurrent: { page: number; index: number } | null = null;
   private revealCurrent = false;
   private farObs: IntersectionObserver;
+  /** Marks by page; the selected one (outlined), one hidden while its text is edited, and the
+   *  one being drawn or dragged. */
+  private marks = new Map<number, Mark[]>();
+  private selectedMark: number | null = null;
+  private hiddenMark: number | null = null;
+  private draft: DraftMark | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -222,6 +238,7 @@ export class PageRenderer {
     if (old) old.width = old.height = 0;
     div.replaceChildren(canvas);
     this.paintHighlights(n);
+    this.paintMarks(n);
     this.states.set(n, { scale, canvas: true, text: false });
   }
 
@@ -255,7 +272,8 @@ export class PageRenderer {
       return;
     }
     div.querySelector(".textLayer")?.remove();
-    div.appendChild(textDiv);
+    // Under the marks, which are drawn over the text.
+    div.insertBefore(textDiv, div.querySelector(".markLayer"));
     this.markSearch(n);
   }
 
@@ -372,6 +390,122 @@ export class PageRenderer {
     return out;
   }
 
+  // ---------- marks ----------
+
+  setMarks(list: Mark[], selected: number | null, hidden: number | null) {
+    this.marks.clear();
+    for (const m of list) this.marks.set(m.page, [...(this.marks.get(m.page) ?? []), m]);
+    this.selectedMark = selected;
+    this.hiddenMark = hidden;
+    for (const [n, st] of this.states) if (st.canvas) this.paintMarks(n);
+  }
+
+  /** Show a mark being drawn or dragged (null to stop); only its page is repainted. */
+  setDraft(d: DraftMark | null) {
+    const pages = new Set([this.draft?.page, d?.page]);
+    this.draft = d;
+    for (const n of pages) if (n && this.states.get(n)?.canvas) this.paintMarks(n);
+  }
+
+  /** Page units for one page: [width, height]. */
+  private units(n: number): [number, number] {
+    const div = this.pageElement(n);
+    const w = parseFloat(div?.style.width ?? "") || 1;
+    const h = parseFloat(div?.style.height ?? "") || 1;
+    return [UNITS, (UNITS * h) / w];
+  }
+
+  /** How many screen pixels one page unit is, on page n. */
+  pxPerUnit(n: number) {
+    const div = this.pageElement(n);
+    return div ? div.getBoundingClientRect().width / UNITS : 1;
+  }
+
+  private paintMarks(n: number) {
+    const div = this.pageElement(n);
+    if (!div) return;
+    div.querySelector(".markLayer")?.remove();
+    const list: DraftMark[] = (this.marks.get(n) ?? []).filter((m) => m.id !== this.hiddenMark && m.id !== this.draft?.id);
+    if (this.draft?.page === n) list.push(this.draft);
+    if (!list.length) return;
+    const [W, H] = this.units(n);
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("class", "markLayer");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+    div.appendChild(svg);
+    for (const m of list) {
+      const g = drawMark(m, W, H);
+      svg.appendChild(g);
+      if (m.id !== undefined && m.id === this.selectedMark) {
+        const b = this.boxOf(g, m, W, H);
+        const pad = 6;
+        const r = el("rect", { x: b.x - pad, y: b.y - pad, width: b.w + pad * 2, height: b.h + pad * 2, rx: 3, class: "markSelection" });
+        svg.appendChild(r);
+      }
+    }
+  }
+
+  /** A mark's box in page units. Text is measured as drawn, so it follows the font. */
+  private boxOf(g: SVGGElement | null, m: DraftMark, W: number, H: number) {
+    if (m.kind === "text" && g) {
+      const b = (g as SVGGraphicsElement).getBBox();
+      return { x: b.x, y: b.y, w: b.width, h: b.height };
+    }
+    const xs = m.data.points.map((p) => p[0] * W);
+    const ys = m.data.points.map((p) => p[1] * H);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
+
+  /** Where a point on screen falls on a page, as fractions of the page. */
+  pagePoint(x: number, y: number): { page: number; point: [number, number] } | null {
+    const page = this.pageAtPoint(x, y);
+    if (!page) return null;
+    const b = page.div.getBoundingClientRect();
+    return { page: page.n, point: [(x - b.left) / b.width, (y - b.top) / b.height] };
+  }
+
+  /** The same, for a page already known, clamped to the page (drags may leave it). */
+  pointOn(n: number, x: number, y: number): [number, number] {
+    const b = this.pageElement(n)!.getBoundingClientRect();
+    const c = (v: number) => Math.max(0, Math.min(1, v));
+    return [c((x - b.left) / b.width), c((y - b.top) / b.height)];
+  }
+
+  /** The screen position of a point on a page. */
+  screenPoint(n: number, p: [number, number]) {
+    const b = this.pageElement(n)?.getBoundingClientRect();
+    return b ? { x: b.left + p[0] * b.width, y: b.top + p[1] * b.height } : null;
+  }
+
+  /** The topmost mark under a point on screen: on a shape's line (not its inside), or anywhere on text. */
+  markAt(x: number, y: number): Mark | null {
+    const hit = this.pagePoint(x, y);
+    if (!hit) return null;
+    const [W, H] = this.units(hit.page);
+    const px = hit.point[0] * W;
+    const py = hit.point[1] * H;
+    const slack = 6 / this.pxPerUnit(hit.page);
+    const svg = this.pageElement(hit.page)?.querySelector(".markLayer");
+    const list = this.marks.get(hit.page) ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m.kind === "text") {
+        const g = svg?.querySelector(`[data-id="${m.id}"]`) as SVGGElement | null;
+        const b = this.boxOf(g, m, W, H);
+        if (px >= b.x - slack && px <= b.x + b.w + slack && py >= b.y - slack && py <= b.y + b.h + slack) return m;
+        continue;
+      }
+      const line = outline(m, W, H);
+      const tol = STROKE[m.data.size] / 2 + slack;
+      for (let k = 1; k < line.length; k++) if (segDist(px, py, line[k - 1], line[k]) <= tol) return m;
+      if (line.length === 1 && Math.hypot(px - line[0][0], py - line[0][1]) <= tol) return m;
+    }
+    return null;
+  }
+
   // ---------- search ----------
 
   /** Mark every match of `query` on pages whose text exists; `current` gets its own color and is
@@ -460,4 +594,88 @@ export class PageRenderer {
     this.farObs.disconnect();
     this.busy?.cancel();
   }
+}
+
+// ---------- drawing marks ----------
+
+function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  return e;
+}
+
+/** One mark as SVG, in page units. */
+function drawMark(m: DraftMark, W: number, H: number): SVGGElement {
+  const g = el("g", { "data-color": m.color });
+  if (m.id !== undefined) g.dataset.id = String(m.id);
+  const pts = m.data.points.map(([x, y]) => [x * W, y * H] as [number, number]);
+  const stroke = { "stroke-width": STROKE[m.data.size], fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" };
+  const [a, b] = [pts[0], pts[pts.length - 1]];
+  switch (m.kind) {
+    case "pen":
+      g.appendChild(el("path", { d: smoothPath(pts), ...stroke }));
+      break;
+    case "rect":
+      g.appendChild(el("rect", { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), width: Math.abs(b[0] - a[0]), height: Math.abs(b[1] - a[1]), rx: 2, ...stroke }));
+      break;
+    case "ellipse":
+      g.appendChild(el("ellipse", { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, rx: Math.abs(b[0] - a[0]) / 2, ry: Math.abs(b[1] - a[1]) / 2, ...stroke }));
+      break;
+    case "line":
+      g.appendChild(el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], ...stroke }));
+      break;
+    case "arrow": {
+      g.appendChild(el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], ...stroke }));
+      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const len = Math.min(10 + STROKE[m.data.size] * 3, Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.6);
+      const wing = (d: number) => `${b[0] - len * Math.cos(ang + d)},${b[1] - len * Math.sin(ang + d)}`;
+      g.appendChild(el("polyline", { points: `${wing(0.45)} ${b[0]},${b[1]} ${wing(-0.45)}`, ...stroke }));
+      break;
+    }
+    case "text": {
+      const size = TEXT_SIZE[m.data.size];
+      const t = el("text", { x: a[0], y: a[1], "font-size": size, "font-family": HAND_FONT });
+      (m.data.text ?? "").split("\n").forEach((line, i) => {
+        // The first baseline sits about one size below the top, as in the editor's textarea.
+        const span = el("tspan", { x: a[0], dy: i === 0 ? size * 0.92 : size * TEXT_LINE });
+        span.textContent = line || "\u00a0";
+        t.appendChild(span);
+      });
+      g.appendChild(t);
+      break;
+    }
+  }
+  return g;
+}
+
+/** A stroke through its points, smoothed with quadratic curves through the midpoints. */
+function smoothPath(p: [number, number][]) {
+  if (p.length === 1) return `M${p[0][0]},${p[0][1]}l0.01,0`;
+  let d = `M${p[0][0]},${p[0][1]}`;
+  for (let i = 1; i < p.length - 1; i++) {
+    const mx = (p[i][0] + p[i + 1][0]) / 2;
+    const my = (p[i][1] + p[i + 1][1]) / 2;
+    d += `Q${p[i][0]},${p[i][1]} ${mx},${my}`;
+  }
+  const l = p[p.length - 1];
+  return d + `L${l[0]},${l[1]}`;
+}
+
+/** The line a shape is drawn along, as a polyline in page units (for hit testing). */
+function outline(m: Mark, W: number, H: number): [number, number][] {
+  const pts = m.data.points.map(([x, y]) => [x * W, y * H] as [number, number]);
+  const [a, b] = [pts[0], pts[pts.length - 1]];
+  if (m.kind === "rect") return [a, [b[0], a[1]], b, [a[0], b[1]], a];
+  if (m.kind === "ellipse") {
+    const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2, rx = Math.abs(b[0] - a[0]) / 2, ry = Math.abs(b[1] - a[1]) / 2;
+    return Array.from({ length: 49 }, (_, i) => [cx + rx * Math.cos((i / 48) * 2 * Math.PI), cy + ry * Math.sin((i / 48) * 2 * Math.PI)] as [number, number]);
+  }
+  if (m.kind === "line" || m.kind === "arrow") return [a, b];
+  return pts;
+}
+
+function segDist(px: number, py: number, a: [number, number], b: [number, number]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const t = dx || dy ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / (dx * dx + dy * dy))) : 0;
+  return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy));
 }

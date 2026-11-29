@@ -340,6 +340,26 @@ fn delete_highlight(state: S, doc_id: String, id: i64) -> CmdResult<()> {
 }
 
 #[tauri::command]
+fn list_marks(state: S, doc_id: String) -> CmdResult<Vec<db::Mark>> {
+    state.with_db(|c| db::marks(c, &doc_id)).map_err(err)
+}
+
+#[tauri::command]
+fn add_mark(state: S, doc_id: String, page: i64, kind: String, color: String, data: serde_json::Value) -> CmdResult<db::Mark> {
+    state.with_db(|c| db::add_mark(c, &doc_id, page, &kind, &color, &data)).map_err(err)
+}
+
+#[tauri::command]
+fn update_mark(state: S, doc_id: String, id: i64, color: Option<String>, data: Option<serde_json::Value>) -> CmdResult<()> {
+    state.with_db(|c| db::update_mark(c, &doc_id, id, color.as_deref(), data.as_ref())).map_err(err)
+}
+
+#[tauri::command]
+fn delete_mark(state: S, doc_id: String, id: i64) -> CmdResult<()> {
+    state.with_db(|c| db::delete_mark(c, &doc_id, id)).map_err(err)
+}
+
+#[tauri::command]
 fn delete_note(state: S, doc_id: String, id: i64) -> CmdResult<()> {
     state.with_db(|c| db::delete_note(c, &doc_id, id)).map_err(err)
 }
@@ -520,6 +540,10 @@ pub fn run() {
             add_highlight,
             update_highlight,
             delete_highlight,
+            list_marks,
+            add_mark,
+            update_mark,
+            delete_mark,
             search,
             text_status,
             ocr_info,
